@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.0.2 — 2026-11-28
+
+- Fit the usage meter and detail card to narrow conversation panes. The card
+  wraps long text, scrolls in short windows, and returns focus to the meter on Escape.
+- Share polling across composers on one page, pause while the page is hidden,
+  and honor manual refreshes during background reads.
+- Keep the last successful reading during temporary failures, surface key and
+  subscription errors, and use the Host clock for reset countdowns.
+- Use the documented OpenCode Go usage endpoint and restore the Host route when
+  the web server service is replaced.
+
 ## 1.0.1 — 2026-11-03
 
 Docs and packaging only; no runtime changes.

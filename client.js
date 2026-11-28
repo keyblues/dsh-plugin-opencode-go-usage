@@ -18,6 +18,7 @@ window.__ModuleLoader__.load({
     /** Must stay in sync with ROUTE_PATH in index.js: the Host registers this exact path. */
     const ROUTE = '/opencode-go-usage.json';
     const POLL_MS = 20000;
+    const HOST_TIMEOUT_MS = 20000;
     const WINDOW_KEYS = ['rolling', 'weekly', 'monthly'];
     const PANEL_MARGIN = 12;
     const PANEL_GAP = 8;
@@ -34,15 +35,13 @@ window.__ModuleLoader__.load({
         'tool.rolling': '5-hour window',
         'tool.weekly': 'Week window',
         'tool.monthly': 'Month window',
-        'tool.used': 'used',
-        'tool.resets': 'resets in',
         'tool.updated': 'Updated',
-        'tool.click': 'Click for details',
         'tool.balance': 'Extra usage beyond the limit is billed from the Zen balance.',
         'panel.title': 'OpenCode Go usage',
         'panel.resets': 'Resets in',
         'panel.resetAt': 'reset',
         'panel.noReset': 'No reset time reported',
+        'panel.refreshFailed': 'Update failed. Showing the last reading.',
         'panel.source': 'Source',
         'panel.source.config': 'plugin config',
         'panel.source.credential': 'Harness credential',
@@ -78,15 +77,13 @@ window.__ModuleLoader__.load({
         'tool.rolling': '5 小时窗口',
         'tool.weekly': '本周窗口',
         'tool.monthly': '本月窗口',
-        'tool.used': '已用',
-        'tool.resets': '重置倒计时',
         'tool.updated': '更新于',
-        'tool.click': '点击查看详情',
         'tool.balance': '超出额度后将从 Zen 余额继续计费。',
         'panel.title': 'OpenCode Go 套餐用量',
         'panel.resets': '重置倒计时',
         'panel.resetAt': '重置',
         'panel.noReset': '接口未返回重置时间',
+        'panel.refreshFailed': '更新失败，显示上次读数。',
         'panel.source': '来源',
         'panel.source.config': '插件配置',
         'panel.source.credential': 'Harness 凭据',
@@ -148,8 +145,7 @@ window.__ModuleLoader__.load({
 
     /** Compact duration for a reset countdown, localized by the caller. */
     function formatRemaining(ms, t) {
-      if (!Number.isFinite(ms) || ms <= 0) return '0';
-      const minutes = Math.max(1, Math.round(ms / 60000));
+      const minutes = Math.max(0, Math.ceil(ms / 60000));
       if (minutes < 60) return t('unit.min', { n: minutes });
       const hours = Math.floor(minutes / 60);
       const restMinutes = minutes % 60;
@@ -161,22 +157,6 @@ window.__ModuleLoader__.load({
       const restHours = hours % 24;
       const rest = restHours > 0 ? ' ' + t('unit.hour', { n: restHours }) : '';
       return t('unit.day', { n: days }) + rest;
-    }
-
-    /** Local wall-clock reading of a reset instant, e.g. `11/02 00:00`. */
-    function formatResetClock(iso) {
-      const ms = Date.parse(iso);
-      if (!Number.isFinite(ms)) return '';
-      try {
-        return new Date(ms).toLocaleString(detectLocale(), {
-          month: '2-digit',
-          day: '2-digit',
-          hour: '2-digit',
-          minute: '2-digit',
-        });
-      } catch {
-        return new Date(ms).toLocaleString();
-      }
     }
 
     /** Localized failure sentence for a snapshot that is not `ok`. */
@@ -196,7 +176,7 @@ window.__ModuleLoader__.load({
         for (const key of WINDOW_KEYS) {
           const window = snapshot.windows?.[key];
           if (!window) continue;
-          parts.push(`${t(`tool.${key}`)} ${Math.round(clampPercent(window.percent))}%`);
+          parts.push(`${t(`tool.${key}`)} ${clampPercent(window.percent)}%`);
         }
       } else if (snapshot && snapshot.code) {
         parts.push(errorText(snapshot, t));
@@ -241,57 +221,90 @@ window.__ModuleLoader__.load({
       );
     }
 
-    /**
-     * Place the card above the trigger, clamped into the viewport.
-     * Re-measures on resize and scroll, and once after the first paint so the
-     * measured panel size is used.
-     */
-    function useAnchoredPlacement(open, rootRef, panelRef) {
-      const [position, setPosition] = React.useState(null);
-      React.useEffect(() => {
-        if (!open) {
-          setPosition(null);
-          return undefined;
-        }
+    /** Keep the portaled card inside the visible viewport and the composer width. */
+    function useAnchoredPlacement(open, triggerRef, panelRef) {
+      React.useLayoutEffect(() => {
+        const trigger = triggerRef.current;
+        const panel = panelRef.current;
+        if (!open || !trigger || !panel) return undefined;
+        const dock = trigger.closest('[data-composer-dock]');
+        const viewport = window.visualViewport;
+
         const place = () => {
-          const anchor = rootRef.current;
-          if (!anchor) return;
-          const rect = anchor.getBoundingClientRect();
-          const panel = panelRef.current;
-          const width = panel ? panel.offsetWidth : 280;
-          const height = panel ? panel.offsetHeight : 200;
-          let left = rect.left;
-          if (left + width > window.innerWidth - PANEL_MARGIN) left = window.innerWidth - PANEL_MARGIN - width;
-          if (left < PANEL_MARGIN) left = PANEL_MARGIN;
-          let top = rect.top - PANEL_GAP - height;
-          if (top < PANEL_MARGIN) top = Math.min(window.innerHeight - PANEL_MARGIN - height, rect.bottom + PANEL_GAP);
-          setPosition({ left: Math.round(left), top: Math.round(top) });
+          const rect = trigger.getBoundingClientRect();
+          const dockRect = dock?.getBoundingClientRect();
+          const viewX = viewport?.offsetLeft ?? 0;
+          const viewY = viewport?.offsetTop ?? 0;
+          const viewWidth = viewport?.width ?? document.documentElement.clientWidth;
+          const viewHeight = viewport?.height ?? document.documentElement.clientHeight;
+          const viewLeft = viewX + PANEL_MARGIN;
+          const viewRight = viewX + viewWidth - PANEL_MARGIN;
+          const topEdge = viewY + PANEL_MARGIN;
+          const bottomEdge = viewY + viewHeight - PANEL_MARGIN;
+          let leftEdge = Math.max(viewLeft, dockRect?.left ?? viewLeft);
+          let rightEdge = Math.min(viewRight, dockRect?.right ?? viewRight);
+          if (rightEdge <= leftEdge) {
+            leftEdge = viewLeft;
+            rightEdge = viewRight;
+          }
+
+          panel.style.setProperty('--ocgu-available-width', `${Math.max(0, rightEdge - leftEdge)}px`);
+          panel.style.setProperty('--ocgu-viewport-top', `${topEdge}px`);
+          panel.style.setProperty('--ocgu-viewport-bottom', `${bottomEdge}px`);
+          const { width, height } = panel.getBoundingClientRect();
+          const left = Math.max(leftEdge, Math.min(rect.left, rightEdge - width));
+          const above = rect.top - PANEL_GAP - height;
+          const below = rect.bottom + PANEL_GAP;
+          const top = above >= topEdge ? above : Math.max(topEdge, Math.min(below, bottomEdge - height));
+          panel.style.left = `${left}px`;
+          panel.style.setProperty('--ocgu-panel-top', `${top}px`);
         };
+
         place();
-        const frame = window.requestAnimationFrame(place);
-        window.addEventListener('resize', place);
-        window.addEventListener('scroll', place, true);
-        return () => {
-          window.cancelAnimationFrame(frame);
-          window.removeEventListener('resize', place);
-          window.removeEventListener('scroll', place, true);
+        panel.style.visibility = 'visible';
+        panel.focus({ preventScroll: true });
+
+        let frame;
+        const schedule = () => {
+          if (frame !== undefined) return;
+          frame = window.requestAnimationFrame(() => {
+            frame = undefined;
+            place();
+          });
         };
-      }, [open, rootRef, panelRef]);
-      return position;
+        const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(schedule) : null;
+        observer?.observe(trigger);
+        observer?.observe(panel);
+        if (dock) observer?.observe(dock);
+        window.addEventListener('resize', schedule);
+        window.addEventListener('scroll', schedule, { capture: true, passive: true });
+        viewport?.addEventListener('resize', schedule);
+        viewport?.addEventListener('scroll', schedule);
+        return () => {
+          if (frame !== undefined) window.cancelAnimationFrame(frame);
+          observer?.disconnect();
+          window.removeEventListener('resize', schedule);
+          window.removeEventListener('scroll', schedule, true);
+          viewport?.removeEventListener('resize', schedule);
+          viewport?.removeEventListener('scroll', schedule);
+        };
+      }, [open, triggerRef, panelRef]);
     }
 
     /** Close the card on Escape or a pointerdown outside both the trigger and the card. */
-    function useDismiss(open, close, rootRef, panelRef) {
+    function useDismiss(open, close, triggerRef, panelRef) {
       React.useEffect(() => {
         if (!open) return undefined;
         const onPointerDown = (event) => {
           const target = event.target;
-          if (rootRef.current && rootRef.current.contains(target)) return;
-          if (panelRef.current && panelRef.current.contains(target)) return;
+          if (triggerRef.current?.contains(target) || panelRef.current?.contains(target)) return;
           close();
         };
         const onKeyDown = (event) => {
-          if (event.key === 'Escape') close();
+          if (event.key !== 'Escape' || event.defaultPrevented) return;
+          event.preventDefault();
+          close();
+          triggerRef.current?.focus({ preventScroll: true });
         };
         document.addEventListener('pointerdown', onPointerDown, true);
         document.addEventListener('keydown', onKeyDown);
@@ -299,45 +312,54 @@ window.__ModuleLoader__.load({
           document.removeEventListener('pointerdown', onPointerDown, true);
           document.removeEventListener('keydown', onKeyDown);
         };
-      }, [open, close, rootRef, panelRef]);
+      }, [open, close, triggerRef, panelRef]);
     }
 
-    /**
-     * The click-open detail card. Metrics (16px padding, 12px/18px type,
-     * 76px label column, 6px/16px grid gaps, a 10px title rule) are copied
-     * from the shipped stat-dialog card so it sits visually beside the
-     * `Token 用量` and `会话统计` popovers.
-     */
-    function UsagePanel({ snapshot, phase, busy, t, onRefresh, panelRef, style }) {
-      const ready = phase === 'ready' && snapshot && snapshot.ok === true;
+    /** The detail card shares the composer statistics typography and theme tokens. */
+    function UsagePanel({ snapshot, refreshError, busy, t, onRefresh, panelRef }) {
+      const ready = snapshot?.ok === true;
+      const [, setTick] = React.useState(0);
+      React.useEffect(() => {
+        if (!ready) return undefined;
+        const timer = setInterval(() => {
+          if (!document.hidden) setTick((value) => value + 1);
+        }, 30000);
+        return () => clearInterval(timer);
+      }, [ready]);
+
+      const locale = detectLocale();
+      const resetClock = React.useMemo(
+        () => new Intl.DateTimeFormat(locale, { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }),
+        [locale],
+      );
       const fetched =
-        snapshot && Number.isFinite(snapshot.fetchedAtMs) && snapshot.fetchedAtMs > 0
-          ? new Date(snapshot.fetchedAtMs).toLocaleTimeString()
+        Number.isFinite(snapshot?.fetchedAtMs) && snapshot.fetchedAtMs > 0
+          ? new Date(snapshot.fetchedAtMs).toLocaleTimeString(locale)
           : '';
 
       let headlinePercent = 0;
       let headlineKey = 'monthly';
       const rows = [];
       if (ready) {
+        const now = serverClockOffsetMs === undefined ? Date.now() : performance.now() + serverClockOffsetMs;
         for (const key of WINDOW_KEYS) {
-          const window = snapshot.windows?.[key];
-          if (!window) continue;
-          const percent = clampPercent(window.percent);
+          const reading = snapshot.windows[key];
+          const percent = clampPercent(reading.percent);
           const tone = toneOf(percent);
           if (percent >= headlinePercent) {
             headlinePercent = percent;
             headlineKey = key;
           }
-          const resetMs = typeof window.resetsAt === 'string' ? Date.parse(window.resetsAt) : Number.NaN;
+          const resetMs = Date.parse(reading.resetsAt);
           const meta = Number.isFinite(resetMs)
-            ? `${t('panel.resets')} ${formatRemaining(resetMs - Date.now(), t)} · ${formatResetClock(window.resetsAt)} ${t('panel.resetAt')}`
+            ? `${t('panel.resets')} ${formatRemaining(resetMs - now, t)} · ${resetClock.format(resetMs)} ${t('panel.resetAt')}`
             : t('panel.noReset');
           rows.push(h('span', { key: `${key}-label`, className: 'ocgu_panel_dt' }, t(`tool.${key}`)));
           rows.push(
             h(
               'span',
               { key: `${key}-value`, className: 'ocgu_panel_dd', 'data-tone': tone },
-              `${Math.round(percent * 10) / 10}%`,
+              `${percent}%`,
             ),
           );
           rows.push(
@@ -351,7 +373,7 @@ window.__ModuleLoader__.load({
         }
       }
 
-      const status = ready ? null : phase === 'loading' ? t('loading') : errorText(snapshot, t);
+      const status = ready ? null : snapshot === null ? t('loading') : errorText(snapshot, t);
       const message =
         !ready && snapshot && typeof snapshot.message === 'string' && snapshot.message !== '' ? snapshot.message : null;
       const sourceText = t(`panel.source.${snapshot?.source ?? 'none'}`);
@@ -365,7 +387,6 @@ window.__ModuleLoader__.load({
           role: 'dialog',
           'aria-label': t('panel.title'),
           tabIndex: -1,
-          style: style ?? { visibility: 'hidden', left: 0, top: 0 },
         },
         h(
           'div',
@@ -388,7 +409,7 @@ window.__ModuleLoader__.load({
                 h(
                   'span',
                   { className: 'ocgu_panel_titleValuePercent', 'data-tone': headlineTone },
-                  `${Math.round(headlinePercent * 10) / 10}%`,
+                  `${headlinePercent}%`,
                 ),
               )
             : null,
@@ -397,6 +418,7 @@ window.__ModuleLoader__.load({
         status !== null ? h('div', { className: 'ocgu_panel_status' }, status) : null,
         message !== null ? h('div', { className: 'ocgu_panel_message' }, message) : null,
         rows.length > 0 ? h('div', { className: 'ocgu_panel_details' }, rows) : null,
+        refreshError ? h('div', { className: 'ocgu_panel_note', role: 'status' }, t('panel.refreshFailed')) : null,
         snapshot?.useBalance === true ? h('div', { className: 'ocgu_panel_note' }, t('tool.balance')) : null,
         h(
           'div',
@@ -423,127 +445,131 @@ window.__ModuleLoader__.load({
       );
     }
 
-    /**
-     * Poll the Host route; owned by the dock meter.
-     *
-     * A background poll never changes how the meter looks: `busy` is only set
-     * for an explicit user refresh, and a failed poll keeps the last good
-     * reading instead of blanking the pill, so nothing blinks on the 20s tick.
-     */
-    function useUsageSnapshot() {
-      const [state, setState] = React.useState({ phase: 'loading', snapshot: null, busy: false });
-      const busyRef = React.useRef(false);
-      const aliveRef = React.useRef(true);
+    // Each visible conversation in this page uses the same route and quota.
+    const usageListeners = new Set();
+    let usageState = { snapshot: null, refreshError: null, busy: false };
+    let pendingRequest;
+    let pollTimer;
+    let nextPollAt = 0;
+    let serverClockOffsetMs;
 
-      /** A failed poll degrades silently while a good reading is on screen. */
-      const degrade = React.useCallback((code) => {
-        setState((previous) => {
-          if (previous.snapshot && previous.snapshot.ok === true) return { ...previous, busy: false };
-          return { phase: 'error', snapshot: { ok: false, code }, busy: false };
-        });
-      }, []);
+    function getUsageState() {
+      return usageState;
+    }
 
-      const load = React.useCallback(
-        async (force) => {
-          if (busyRef.current) return;
-          busyRef.current = true;
-          if (force) setState((previous) => ({ ...previous, busy: true }));
-          try {
-            const url = force ? `${ROUTE}?refresh=1` : ROUTE;
-            const response = await fetch(url, { cache: 'no-store', headers: { accept: 'application/json' } });
-            if (!response.ok) throw new Error(`HTTP ${response.status}`);
-            const payload = await response.json();
-            const snapshot = payload && typeof payload === 'object' ? payload.snapshot : undefined;
-            if (!aliveRef.current) return;
-            if (!snapshot || typeof snapshot !== 'object') {
-              degrade('unexpected_payload');
-              return;
-            }
-            setState({ phase: 'ready', snapshot, busy: false });
-          } catch {
-            if (!aliveRef.current) return;
-            degrade('host_unreachable');
-          } finally {
-            busyRef.current = false;
-          }
-        },
-        [degrade],
-      );
+    function publishUsage(snapshot, refreshError, busy) {
+      if (snapshot === usageState.snapshot && refreshError === usageState.refreshError && busy === usageState.busy) return;
+      usageState = { snapshot, refreshError, busy };
+      for (const listener of usageListeners) listener();
+    }
 
-      React.useEffect(() => {
-        aliveRef.current = true;
-        void load(false);
-        const timer = setInterval(() => {
-          if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-          void load(false);
-        }, POLL_MS);
-        const onVisibility = () => {
-          if (typeof document !== 'undefined' && document.visibilityState === 'visible') void load(false);
-        };
-        if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibility);
-        return () => {
-          aliveRef.current = false;
-          clearInterval(timer);
-          if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility);
-        };
-      }, [load]);
+    function schedulePoll() {
+      clearTimeout(pollTimer);
+      if (usageListeners.size > 0 && !document.hidden && !pendingRequest) {
+        pollTimer = setTimeout(loadUsage, Math.max(0, nextPollAt - performance.now()));
+      }
+    }
 
-      return { state, load };
+    function subscribeUsage(listener) {
+      usageListeners.add(listener);
+      if (usageListeners.size === 1) {
+        document.addEventListener('visibilitychange', schedulePoll);
+        schedulePoll();
+      }
+      return () => {
+        usageListeners.delete(listener);
+        if (usageListeners.size > 0) return;
+        document.removeEventListener('visibilitychange', schedulePoll);
+        clearTimeout(pollTimer);
+        pendingRequest?.controller.abort();
+        pendingRequest = undefined;
+        publishUsage(usageState.snapshot, usageState.refreshError, false);
+      };
+    }
+
+    async function loadUsage(force = false) {
+      if (!force && (document.hidden || usageListeners.size === 0)) return;
+      if (pendingRequest && (!force || pendingRequest.force)) return;
+      // A manual refresh takes over from a background read. The Host can share the upstream request.
+      pendingRequest?.controller.abort();
+      clearTimeout(pollTimer);
+      const controller = new AbortController();
+      const request = { controller, force };
+      pendingRequest = request;
+      if (force) publishUsage(usageState.snapshot, usageState.refreshError, true);
+
+      const deadline = setTimeout(() => controller.abort(), HOST_TIMEOUT_MS);
+      let snapshot;
+      let refreshError = null;
+      try {
+        const url = force ? `${ROUTE}?refresh=1` : ROUTE;
+        const response = await fetch(url, { cache: 'no-store', headers: { accept: 'application/json' }, signal: controller.signal });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const payload = await response.json();
+        if (pendingRequest !== request) return;
+        const reading = payload?.snapshot;
+        const validWindows = reading?.ok === true && WINDOW_KEYS.every((key) => Number.isFinite(reading.windows?.[key]?.percent));
+        if (reading?.ok === false || validWindows) {
+          snapshot = reading;
+          refreshError = typeof payload.refreshError === 'string' ? payload.refreshError : null;
+          if (Number.isFinite(payload.now)) serverClockOffsetMs = payload.now - performance.now();
+        } else {
+          refreshError = 'unexpected_payload';
+        }
+      } catch (error) {
+        refreshError = controller.signal.aborted ? 'timeout' : error instanceof SyntaxError ? 'unexpected_payload' : 'host_unreachable';
+      } finally {
+        clearTimeout(deadline);
+      }
+
+      if (pendingRequest !== request) return;
+      pendingRequest = undefined;
+      nextPollAt = performance.now() + POLL_MS;
+      if (snapshot === undefined) {
+        if (usageState.snapshot?.ok === true) snapshot = usageState.snapshot;
+        else {
+          snapshot = { ok: false, code: refreshError };
+          refreshError = null;
+        }
+      }
+      publishUsage(snapshot, refreshError, false);
+      schedulePoll();
     }
 
     /** The compact meter itself. */
     function OpenCodeGoUsageMeter(props) {
       const t = React.useMemo(() => makeTranslator(props?.t), [props?.t]);
-      const { state, load } = useUsageSnapshot();
+      const { snapshot, busy, refreshError } = React.useSyncExternalStore(subscribeUsage, getUsageState);
       const [open, setOpen] = React.useState(false);
-      const [, setTick] = React.useState(0);
-      const rootRef = React.useRef(null);
+      const triggerRef = React.useRef(null);
       const panelRef = React.useRef(null);
       const close = React.useCallback(() => setOpen(false), []);
 
-      // Keep the card's reset countdowns moving while it stays open.
-      React.useEffect(() => {
-        if (!open) return undefined;
-        const timer = setInterval(() => setTick((value) => value + 1), 30000);
-        return () => clearInterval(timer);
-      }, [open]);
+      useDismiss(open, close, triggerRef, panelRef);
+      useAnchoredPlacement(open, triggerRef, panelRef);
 
-      // Move keyboard focus into the card so Escape and reading start there.
-      React.useEffect(() => {
-        if (!open || !panelRef.current) return;
-        try {
-          panelRef.current.focus({ preventScroll: true });
-        } catch {
-          panelRef.current.focus();
-        }
-      }, [open]);
-
-      useDismiss(open, close, rootRef, panelRef);
-      const position = useAnchoredPlacement(open, rootRef, panelRef);
-
-      const snapshot = state.snapshot;
-      const ready = state.phase === 'ready' && snapshot && snapshot.ok === true;
+      const ready = snapshot?.ok === true;
+      const loading = snapshot === null;
       const tone = ready
-        ? toneOf(Math.max(...WINDOW_KEYS.map((key) => clampPercent(snapshot.windows?.[key]?.percent ?? 0))))
-        : state.phase === 'loading'
+        ? toneOf(Math.max(...WINDOW_KEYS.map((key) => clampPercent(snapshot.windows[key].percent))))
+        : loading
           ? 'muted'
           : 'error';
-      const tooltip = state.phase === 'loading' ? t('loading') : buildAriaLabel(snapshot, t);
+      const tooltip = loading ? `${t('tool.title')} · ${t('loading')}` : buildAriaLabel(snapshot, t);
 
       const segments = [];
       if (ready) {
         WINDOW_KEYS.forEach((key, index) => {
-          const window = snapshot.windows?.[key];
-          const percent = clampPercent(window?.percent ?? 0);
-          const percentText = `${Math.round(percent * 10) / 10}%`;
+          const percent = clampPercent(snapshot.windows[key].percent);
+          const segmentTone = toneOf(percent);
           if (index > 0) segments.push(h('span', { key: `sep-${key}`, className: 'ocgu_sep', 'aria-hidden': true }, '·'));
           segments.push(
             h(
               'span',
-              { key, className: 'ocgu_seg' },
+              { key, className: 'ocgu_seg', 'data-tone': segmentTone },
               h('span', { className: 'ocgu_name' }, t(`win.${key}`)),
-              h(UsageRing, { percent, tone: toneOf(percent) }),
-              h('span', { className: 'ocgu_pct' }, percentText),
+              h(UsageRing, { percent, tone: segmentTone }),
+              h('span', { className: 'ocgu_pct' }, `${percent}%`),
             ),
           );
         });
@@ -551,20 +577,17 @@ window.__ModuleLoader__.load({
 
       const content = ready
         ? segments
-        : [h('span', { key: 'status', className: 'ocgu_status' }, state.phase === 'loading' ? '···' : t('error'))];
+        : h('span', { className: 'ocgu_status' }, loading ? '···' : errorText(snapshot, t));
 
       const panel = open
         ? ReactDOM.createPortal(
             h(UsagePanel, {
               snapshot,
-              phase: state.phase,
-              busy: state.busy,
+              refreshError,
+              busy,
               t,
               panelRef,
-              style: position,
-              onRefresh: () => {
-                void load(true);
-              },
+              onRefresh: () => void loadUsage(true),
             }),
             document.body,
           )
@@ -575,21 +598,18 @@ window.__ModuleLoader__.load({
         null,
         h(
           'span',
-          { ref: rootRef, className: 'ocgu_anchor', 'data-composer-stat': 'opencode-go' },
+          { className: 'ocgu_anchor', 'data-composer-stat': 'opencode-go' },
           h(
             'button',
             {
+              ref: triggerRef,
               type: 'button',
               className: 'ocgu_pill',
               'data-tone': tone,
               'aria-label': tooltip,
               'aria-haspopup': 'dialog',
               'aria-expanded': open,
-              onClick: () => {
-                const next = !open;
-                setOpen(next);
-                if (next) void load(false);
-              },
+              onClick: () => setOpen((value) => !value),
             },
             h(
               'span',
@@ -605,31 +625,85 @@ window.__ModuleLoader__.load({
     }
 
     const CSS = `
-.ocgu_anchor{min-width:0;font-size:calc(var(--dsh-content-font-size-secondary,13px) - 1px);line-height:calc(20px + var(--dsh-content-font-delta-secondary,0px));display:inline-flex}
-.ocgu_pill{box-sizing:border-box;border-radius:var(--dsw-radius-sm);max-width:100%;color:var(--dsw-alias-label-tertiary);font:inherit;font-variant-numeric:tabular-nums;line-height:inherit;white-space:nowrap;background:0 0;border:none;align-items:center;gap:6px;padding:1px 8px;display:inline-flex;cursor:pointer}
+[data-composer-dock]:has(.ocgu_anchor){
+  box-sizing:border-box;
+  width:100%;
+  flex-wrap:wrap;
+  row-gap:2px;
+  container:ocgu-dock / inline-size;
+}
+.ocgu_anchor{min-width:0;max-width:100%;font-size:calc(var(--dsh-content-font-size-secondary,13px) - 1px);line-height:calc(20px + var(--dsh-content-font-delta-secondary,0px));display:inline-flex}
+.ocgu_pill{
+  box-sizing:border-box;
+  display:inline-flex;
+  flex-wrap:wrap;
+  align-items:center;
+  justify-content:center;
+  gap:0 6px;
+  max-width:100%;
+  padding:1px 8px;
+  border:0;
+  border-radius:var(--dsw-radius-sm);
+  background:transparent;
+  color:var(--dsw-alias-label-tertiary);
+  font:inherit;
+  font-variant-numeric:tabular-nums;
+  cursor:pointer;
+}
 .ocgu_pill:hover,.ocgu_pill[aria-expanded=true]{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-secondary)}
-.ocgu_mark{align-items:center;gap:5px;display:inline-flex}
+.ocgu_mark,.ocgu_seg{align-items:center;gap:5px;display:inline-flex;white-space:nowrap}
 .ocgu_dot{width:6px;height:6px;border-radius:50%;background:var(--dsw-alias-label-tertiary);flex:none}
 .ocgu_dot[data-tone=warn]{background:var(--dsw-alias-state-warn-primary)}
 .ocgu_dot[data-tone=danger],.ocgu_dot[data-tone=error]{background:var(--dsw-alias-state-error-primary)}
 .ocgu_dot[data-tone=muted]{background:var(--dsw-alias-label-tertiary)}
 .ocgu_brand{font-weight:400;color:inherit;letter-spacing:.01em}
-.ocgu_seg{align-items:center;gap:5px;display:inline-flex}
-.ocgu_name{color:inherit}
 .ocgu_ring{flex:none}
 .ocgu_ring_track{fill:none;stroke:var(--dsw-alias-border-l3);stroke-width:2px}
 .ocgu_ring_fill{fill:none;stroke:var(--dsw-alias-label-tertiary);stroke-width:2px;stroke-linecap:round;transition:stroke-dasharray .35s ease}
 .ocgu_ring_fill[data-tone=warn]{stroke:var(--dsw-alias-state-warn-primary)}
 .ocgu_ring_fill[data-tone=danger]{stroke:var(--dsw-alias-state-error-primary)}
-.ocgu_pct{color:inherit}
 .ocgu_sep{color:var(--dsw-alias-separator-primary);margin:0 2px}
-.ocgu_status{color:var(--dsw-alias-label-tertiary)}
-.ocgu_pill[data-tone=error]{color:var(--dsw-alias-state-error-primary)}
-.ocgu_panel{position:fixed;z-index:1100;box-sizing:border-box;border-radius:var(--dsw-radius-lg);background:var(--dsw-specific-menu);width:max-content;min-width:min(300px,100vw - 24px);max-width:min(440px,100vw - 24px);backdrop-filter:var(--dsw-menu-backdrop-filter);--dsw-elevation-stroke-color:var(--dsw-alias-border-l1);box-shadow:var(--dsw-elevation-prominent);color:var(--dsw-alias-label-secondary);cursor:default;border:0;padding:16px;font-size:12px;line-height:18px;outline:none}
-.ocgu_panel_titleRow{align-items:center;justify-content:space-between;gap:16px;margin-bottom:8px;font-weight:500;color:var(--dsw-alias-label-primary);display:flex}
+.ocgu_status{min-width:0;white-space:normal;overflow-wrap:anywhere}
+.ocgu_pill[data-tone=error] .ocgu_status{color:var(--dsw-alias-state-error-primary)}
+@container ocgu-dock (max-width:460px){
+  .ocgu_pill{gap:0 5px;padding-inline:5px}
+  .ocgu_mark,.ocgu_seg{gap:3px}
+  .ocgu_sep{display:none}
+}
+@container ocgu-dock (max-width:340px){
+  .ocgu_seg .ocgu_ring{display:none}
+  .ocgu_seg[data-tone=warn] .ocgu_pct{color:var(--dsw-alias-state-warn-primary)}
+  .ocgu_seg[data-tone=danger] .ocgu_pct{color:var(--dsw-alias-state-error-primary)}
+}
+.ocgu_panel{
+  position:fixed;
+  top:max(var(--ocgu-panel-top, 0px), var(--dsh-frame-overlay-top, 0px));
+  z-index:1100;
+  box-sizing:border-box;
+  width:max-content;
+  min-width:min(300px, var(--ocgu-available-width));
+  max-width:min(440px, var(--ocgu-available-width));
+  max-height:calc(var(--ocgu-viewport-bottom) - max(var(--ocgu-viewport-top), var(--dsh-frame-overlay-top, 0px)));
+  padding:clamp(8px, calc(var(--ocgu-available-width) / 24), 16px);
+  border:0;
+  border-radius:var(--dsw-radius-lg);
+  background:var(--dsw-specific-menu);
+  backdrop-filter:var(--dsw-menu-backdrop-filter);
+  --dsw-elevation-stroke-color:var(--dsw-alias-border-l1);
+  box-shadow:var(--dsw-elevation-prominent);
+  color:var(--dsw-alias-label-secondary);
+  font-size:12px;
+  line-height:18px;
+  overflow:auto;
+  overflow-wrap:anywhere;
+  overscroll-behavior:contain;
+  visibility:hidden;
+  outline:none;
+}
+.ocgu_panel_titleRow{align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px 12px;margin-bottom:8px;font-weight:500;color:var(--dsw-alias-label-primary);display:flex}
 .ocgu_panel_titleLabel{align-items:center;gap:6px;min-width:0;display:inline-flex}
 .ocgu_panel_titleIcon{display:inline-flex;flex:none;color:var(--dsw-alias-label-tertiary)}
-.ocgu_panel_titleText{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ocgu_panel_titleText{min-width:0}
 .ocgu_panel_titleValue{align-items:baseline;gap:4px;flex:none;display:inline-flex;font-variant-numeric:tabular-nums}
 .ocgu_panel_titleValueLabel{color:var(--dsw-alias-label-tertiary);font-weight:400;font-size:11px}
 .ocgu_panel_titleValuePercent{font-weight:500;font-variant-numeric:tabular-nums}
@@ -637,9 +711,9 @@ window.__ModuleLoader__.load({
 .ocgu_panel_titleValuePercent[data-tone=danger]{color:var(--dsw-alias-state-error-primary)}
 .ocgu_panel_titleRule{border-top:1px solid var(--dsw-alias-border-l2);margin-bottom:10px}
 .ocgu_panel_status{color:var(--dsw-alias-label-secondary)}
-.ocgu_panel_message{color:var(--dsw-alias-label-tertiary);margin-top:2px;word-break:break-word}
-.ocgu_panel_details{display:grid;grid-template-columns:minmax(76px,auto) minmax(0,1fr);gap:6px 16px;margin:0}
-.ocgu_panel_dt{color:var(--dsw-alias-label-tertiary);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ocgu_panel_message{color:var(--dsw-alias-label-tertiary);margin-top:2px}
+.ocgu_panel_details{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px 12px;margin:0}
+.ocgu_panel_dt{color:var(--dsw-alias-label-tertiary);min-width:0}
 .ocgu_panel_dd{color:var(--dsw-alias-label-secondary);font-variant-numeric:tabular-nums;text-align:right;min-width:0;font-weight:500}
 .ocgu_panel_dd[data-tone=warn]{color:var(--dsw-alias-state-warn-primary)}
 .ocgu_panel_dd[data-tone=danger]{color:var(--dsw-alias-state-error-primary)}
@@ -649,13 +723,16 @@ window.__ModuleLoader__.load({
 .ocgu_panel_fill[data-tone=danger]{background:var(--dsw-alias-state-error-primary)}
 .ocgu_panel_meta{grid-column:1 / -1;color:var(--dsw-alias-label-tertiary);font-size:11px;font-variant-numeric:tabular-nums}
 .ocgu_panel_note{color:var(--dsw-alias-label-tertiary);margin-top:12px;border-top:1px solid var(--dsw-alias-border-l2);padding-top:8px}
-.ocgu_panel_footer{align-items:flex-end;gap:8px;border-top:1px solid var(--dsw-alias-border-l2);margin-top:12px;padding-top:8px;display:flex}
-.ocgu_panel_footerInfo{display:flex;flex-direction:column;min-width:0}
-.ocgu_panel_source{color:var(--dsw-alias-label-tertiary);font-size:11px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.ocgu_panel_updated{color:var(--dsw-alias-label-tertiary);font-size:11px;font-variant-numeric:tabular-nums;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ocgu_panel_footer{align-items:flex-end;flex-wrap:wrap;gap:6px 8px;border-top:1px solid var(--dsw-alias-border-l2);margin-top:12px;padding-top:8px;display:flex}
+.ocgu_panel_footerInfo{display:flex;flex:1 1 auto;flex-direction:column;min-width:0}
+.ocgu_panel_source,.ocgu_panel_updated{color:var(--dsw-alias-label-tertiary);font-size:11px}
+.ocgu_panel_updated{font-variant-numeric:tabular-nums}
 .ocgu_panel_refresh{margin-left:auto;box-sizing:border-box;border-radius:var(--dsw-radius-sm);color:var(--dsw-alias-label-secondary);background:var(--dsw-alias-interactive-bg-hover);border:none;cursor:pointer;font:inherit;font-size:11px;padding:3px 10px;flex:none}
 .ocgu_panel_refresh:hover{color:var(--dsw-alias-label-primary)}
 .ocgu_panel_refresh:disabled{cursor:default;opacity:.6}
+@media (prefers-reduced-motion:reduce){
+  .ocgu_ring_fill,.ocgu_panel_fill{transition:none}
+}
 `;
 
     /** Register the meter in the composer dock and own its stylesheet. */

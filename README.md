@@ -5,15 +5,15 @@
 [![license](https://img.shields.io/github/license/keyblues/dsh-plugin-opencode-go-usage.svg)](LICENSE)
 [![release](https://img.shields.io/github/v/release/keyblues/dsh-plugin-opencode-go-usage?style=flat-square)](https://github.com/keyblues/dsh-plugin-opencode-go-usage/releases)
 
-> **English** — Live OpenCode Go subscription usage for DeepSeek Harness, as a compact meter in the composer dock: the rolling 5-hour, weekly and monthly windows as small rings with used percentages (70% amber, 90% red), plus a click-open detail card with per-window progress bars and reset countdowns. The Host half polls `https://opencode.ai/zen/go/v1/usage` on demand and serves one same-origin JSON route, so the API key never reaches the browser.
+> **English** — The DeepSeek Harness composer shows rolling 5-hour, weekly and monthly OpenCode Go usage. The meter compacts in narrow conversations. Its detail card fits the conversation and scrolls in short viewports. The Host queries `https://opencode.ai/inference/go/v1/usage` on demand and serves readings over a same-origin JSON route.
 
 DeepSeek Harness（DSH）插件：在 Web UI 输入框下方实时显示 OpenCode Go 套餐三个窗口的用量。数据来自 OpenCode 官方接口，API Key 只留在 Host 进程内，浏览器拿不到。
 
 ## 特性
 
-- **输入框下方常驻用量条**：`conversation.composer.dock` 里三个小圆环（`5h` 滚动 / `本周` / `本月`）加已用百分比；环形样式与输入框下方「上下文占用」圆环一致（14px viewBox、2px 描边、主题 token 上色），70% 变黄、90% 变红
-- **点击整条弹出详情卡**：版式照搬官方 `stat-dialog` 卡片，每个窗口一行（窗口名 + 右侧加粗百分比）加额度进度条，再给出重置倒计时与重置时刻；底部是数据来源、更新时间与「刷新」按钮，点外部或 Esc 关闭
-- **静默刷新**：页面每 20 秒读一次同源 JSON 路由（标签页隐藏时暂停），Host 侧最小上游请求间隔 15 秒、多页面共享同一份结果；后台轮询不变暗不闪，偶发失败保留上一次成功读数
+- **输入框下方常驻用量条**显示 `5h` 滚动、本周和本月的已用百分比。圆环在 70% 变黄、90% 变红。窄会话栏会收紧间距，空间不足时自动换行。
+- **点击用量条打开详情卡**，查看进度条、重置倒计时、重置时刻和数据更新时间。短视口内可滚动，点外部或按 Esc 关闭。
+- **同一页面的会话共享轮询**。每次读取完成后间隔 20 秒，标签页隐藏时暂停。Host 侧自动请求间隔默认至少 15 秒，并发请求共享结果。暂时失败时保留上次成功读数，并在详情里提示。
 - **Key 不进浏览器**：Host 半按 `配置 → 凭据库 → OpenCode auth.json` 解析 Key 并直接请求上游，浏览器只从 `GET /opencode-go-usage.json` 拿到百分比
 - **零 npm 依赖、无构建步骤**：`npm run validate` 自检清单、语法、locale、图标与样式令牌
 
@@ -28,7 +28,7 @@ DeepSeek Harness（DSH）插件：在 Web UI 输入框下方实时显示 OpenCod
 ```text
 plugin_manager install_bundle  target: dsh-plugin-opencode-go-usage
 # 或固定版本
-plugin_manager install_bundle  target: dsh-plugin-opencode-go-usage@1.0.1
+plugin_manager install_bundle  target: dsh-plugin-opencode-go-usage@1.0.2
 ```
 
 ### 从 GitHub Release 安装（离线、固定版本）
@@ -57,14 +57,14 @@ plugin_manager remove_bundle  target: dsh-plugin-opencode-go-usage
 
 用量条大致形态：`Go  5h ◔6%  ·  本周 ◔2%  ·  本月 ◔15%`
 
-不点击时没有任何悬浮详情；点击整条才弹出详情卡片。卡片宽度 `max-content`，上限 `min(440px, 100vw - 24px)`；明细区两列网格 `minmax(76px,auto) / minmax(0,1fr)`，与旁边「Token 用量」「会话统计」同一套版式。
+点击用量条打开详情卡。卡片宽度由会话栏和可视区域共同决定，最宽 440 像素。空间不足时，标题、重置时间和底部信息会换行。点击「刷新」可以立即请求新读数。
 
 ## 数据来源
 
 Host 半调用 OpenCode 官方用量接口：
 
 ```text
-GET https://opencode.ai/zen/go/v1/usage
+GET https://opencode.ai/inference/go/v1/usage
 Authorization: Bearer <OpenCode Go API Key>
 ```
 
@@ -101,13 +101,13 @@ API Key 只在 Host 进程内使用，浏览器只能拿到固定同源 JSON 路
     # 直接指定 Key（优先于凭据服务）
     # apiKey: oc_sk_xxx
     credentialRef: OPENCODE_GO_API_KEY
-    # 上游最小请求间隔（毫秒，2000–600000）；调大可减少请求，调小更新更及时
+    # 自动上游请求的最小间隔（毫秒，2000–600000）
     minIntervalMs: 15000
     # OpenCode auth.json 中使用的 provider 名
     provider: opencode-go
 ```
 
-`minIntervalMs` 是 Host 侧限流，只影响上游请求频率，不影响浏览器每 20 秒的读取。
+`minIntervalMs` 控制 Host 的自动上游请求间隔。手动刷新可立即发起或复用正在进行的请求。
 
 ## 结构
 
@@ -124,6 +124,7 @@ API Key 只在 Host 进程内使用，浏览器只能拿到固定同源 JSON 路
 
 ```bash
 npm run validate        # 清单 / 语法 / locale / 图标 / 样式令牌自检
+node --test scripts/usage.test.mjs  # 用量路由回归测试
 npm pack --dry-run      # 预览将发布的 tarball 内容
 ```
 
