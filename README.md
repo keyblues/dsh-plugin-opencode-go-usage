@@ -23,12 +23,14 @@ DeepSeek Harness（DSH）插件：在 Web UI 输入框下方实时显示 OpenCod
 
 已发布到 npm：[`dsh-plugin-opencode-go-usage`](https://www.npmjs.com/package/dsh-plugin-opencode-go-usage)。
 
-在 Harness 里用插件管理器安装这个 bundle，target 写 npm 包名（可带版本）：
+在 Harness 里用 CLI 或插件管理器安装这个 bundle，target 写 npm 包名（可带版本）：
 
 ```text
+dsh plugin add dsh-plugin-opencode-go-usage
+# 或通过插件管理器工具 / Web UI 插件管理安装
 plugin_manager install_bundle  target: dsh-plugin-opencode-go-usage
 # 或固定版本
-plugin_manager install_bundle  target: dsh-plugin-opencode-go-usage@1.0.2
+plugin_manager install_bundle  target: dsh-plugin-opencode-go-usage@1.1.0
 ```
 
 ### 从 GitHub Release 安装（离线、固定版本）
@@ -51,7 +53,7 @@ plugin_manager install_bundle  target: <本仓库的绝对路径>
 plugin_manager remove_bundle  target: dsh-plugin-opencode-go-usage
 ```
 
-要求：DSH 的 Web 组合（包含 `webserver` / `client-modules` / `client-ui-conversation`）。
+要求：DSH `>=0.2.0-0 <0.5.0-0`（已适配 `dsh-v0.4.0-rc.1`，由 `engines.dsh` 声明）的 Web 组合（包含 `webserver` / `client-modules` / `client-ui-conversation`）。
 
 ## 使用
 
@@ -123,9 +125,9 @@ API Key 只在 Host 进程内使用，浏览器只能拿到固定同源 JSON 路
 ## 开发与发布
 
 ```bash
-npm run validate        # 清单 / 语法 / locale / 图标 / 样式令牌自检
-node --test scripts/usage.test.mjs  # 用量路由回归测试
-npm pack --dry-run      # 预览将发布的 tarball 内容
+npm run validate                                            # 清单 / 语法 / locale / 图标 / 样式令牌自检
+node --test scripts/usage.test.mjs scripts/client.test.mjs  # Host 与 Client 回归测试
+npm pack --dry-run                                          # 预览将发布的 tarball 内容
 ```
 
 发布到 npm 走 GitHub 联动：`.github/workflows/publish.yml` 在推送 `v*` tag 时用 OIDC（npm Trusted Publishing）执行 `npm publish --provenance`，并把打好的 `.tgz` 附到对应的 GitHub Release。

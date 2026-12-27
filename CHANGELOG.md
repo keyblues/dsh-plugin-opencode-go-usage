@@ -1,5 +1,28 @@
 # Changelog
 
+## 1.1.0 — 2026-12-27
+
+Adapt to `dsh-v0.4.0-rc.1` (while remaining compatible with DSH `0.2.x` and `0.3.x`):
+
+- Declared `engines.dsh` (`>=0.2.0-0 <0.5.0-0`), exported `./package.json` for DSH
+  metadata lookup, and removed `dsh.client.immediately: true` so the bundle loads
+  in the shared application batch.
+- Exposed plugin CSS through `meta().stylesheets` for DSH `0.3+`/`0.4`
+  `DocumentStyles` (and `@scope` style isolation), keeping the manual `<style>`
+  element only as a legacy `0.2.x` fallback via `ctx.get('modules')`.
+- Rendered the detail card through `useDocumentPortal` when available, added
+  scrollbar elevation tokens (`--dsh-scrollbar-thumb{,-hover}`), guarded hover
+  styles with `@media (hover: hover)`, dismissed on capture-phase outside clicks
+  for keyboard sibling switching, and observed composer ancestors for reflow.
+- Marked the Host route `auth: 'required'`, rejected non-owner Peers (e.g.
+  LiveShare guests) with HTTP `403` without exposing quota or refreshing
+  upstream, and hid the meter quietly on `403` in the browser.
+- Aborted in-flight upstream fetches on plugin disposal and `Fiber.signal`,
+  invalidated the refresh cache gate on `credentials/reference-updated`, and
+  bumped the request `user-agent` to `dsh-opencode-go-usage/1.1`.
+- Added `scripts/client.test.mjs`, expanded `scripts/validate.mjs` and
+  `scripts/usage.test.mjs`, and ran unit tests in `.github/workflows/publish.yml`.
+
 ## 1.0.2 — 2026-11-28
 
 - Fit the usage meter and detail card to narrow conversation panes. The card
