@@ -41,8 +41,17 @@ check('manifest fields', () => {
   if (!manifest.exports['./client']) throw new Error('exports["./client"] is required for the browser half');
   if (!manifest.exports['./locale/*.json']) throw new Error('exports["./locale/*.json"] is required for display metadata');
   if (!manifest.exports['./icon']) throw new Error('exports["./icon"] is required for the plugin icon');
+  if (manifest.exports['./package.json'] !== './package.json') {
+    throw new Error('exports["./package.json"] must be "./package.json" for DSH metadata lookup');
+  }
+  if (typeof manifest.engines?.dsh !== 'string' || manifest.engines.dsh.trim() === '') {
+    throw new Error('engines.dsh must be a non-empty SemVer range string');
+  }
   if (manifest.dsh.bundle?.patch === undefined) throw new Error('dsh.bundle.patch is required');
   if (manifest.dsh.client?.platform !== 'web') throw new Error('dsh.client.platform must be "web"');
+  if (manifest.dsh.client?.immediately === true) {
+    throw new Error('dsh.client.immediately must not be true for feature plugins');
+  }
   return manifest.name;
 });
 
@@ -73,7 +82,18 @@ check('cordis patch inserts this package', () => {
 check('client module id equals the package name', () => {
   const client = readFileSync(join(root, 'client.js'), 'utf8');
   if (!client.includes(`id: '${manifest.name}'`)) throw new Error(`client.js must register id: '${manifest.name}'`);
+  if (!client.includes('meta:') || !client.includes('stylesheets:')) {
+    throw new Error('client.js must expose meta().stylesheets for DSH 0.3+/0.4 DocumentStyles');
+  }
   return manifest.name;
+});
+
+check('host route enforces required auth', () => {
+  const host = readFileSync(join(root, 'index.js'), 'utf8');
+  if (!host.includes("auth: 'required'")) {
+    throw new Error("index.js must register its route with auth: 'required'");
+  }
+  return "auth: 'required'";
 });
 
 check('locale metadata', () => {
@@ -96,10 +116,16 @@ check('icon', () => {
 
 check('client CSS uses theme tokens only', () => {
   const client = readFileSync(join(root, 'client.js'), 'utf8');
-  const css = client.slice(client.indexOf('const CSS = `'), client.indexOf('\n`;', client.indexOf('const CSS = `')));
+  const start = client.indexOf('const CSS = `');
+  const end = start === -1 ? -1 : client.indexOf('\n`;', start);
+  if (start === -1 || end <= start) throw new Error('could not locate const CSS template literal in client.js');
+  const css = client.slice(start, end);
   const literalColors = css.match(/#[0-9a-fA-F]{3,8}\b|\b(?:rgb|hsl)a?\(/g) ?? [];
   if (literalColors.length > 0) throw new Error(`literal colors in plugin CSS: ${[...new Set(literalColors)].join(', ')}`);
-  return 'no literal colors';
+  if (/@(?:import|namespace)\b/i.test(css)) {
+    throw new Error('plugin CSS must not contain top-level @import or @namespace rules (breaks CSS @scope)');
+  }
+  return 'no literal colors or @import/@namespace';
 });
 
 if (failures.length > 0) {

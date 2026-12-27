@@ -7,17 +7,48 @@ const API_KEY = 'fixture-api-key';
 const quota = { percent: 33, resetsAt: '2026-12-01T00:00:00.000Z' };
 const usage = { usage: { rolling: quota, weekly: quota, monthly: quota } };
 
-function mount(config = { apiKey: API_KEY }, credentials) {
-  let handle;
-  const webServer = { register: (route) => { handle = route.handler; } };
-  apply({ get: (name) => ({ webServer, credentials })[name], effect: (setup) => setup() }, config);
-  return async (url = ROUTE, method = 'GET') => {
+function mount(config = { apiKey: API_KEY }, credentials, extras = {}) {
+  let registeredRoute;
+  const events = new Map();
+  const cleanups = [];
+  const webServer = {
+    register: (route) => {
+      registeredRoute = route;
+      return () => {};
+    },
+  };
+  apply(
+    {
+      fiber: extras.fiber,
+      get: (name) => ({ webServer, credentials })[name],
+      effect: (setup) => {
+        const dispose = setup();
+        if (typeof dispose === 'function') cleanups.push(dispose);
+        return dispose;
+      },
+      on: (event, listener) => {
+        const list = events.get(event) ?? [];
+        list.push(listener);
+        events.set(event, list);
+      },
+    },
+    config,
+  );
+  const request = async (url = ROUTE, method = 'GET', peer) => {
     const headers = {};
     let body;
     const res = { setHeader: (name, value) => { headers[name] = value; }, end: (value) => { body = value; } };
-    await handle({ method, url }, res);
+    await registeredRoute.handler({ method, url }, res, peer);
     return { status: res.statusCode, headers, payload: body === undefined ? undefined : JSON.parse(body) };
   };
+  request.route = registeredRoute;
+  request.emit = (event, ...args) => {
+    for (const listener of events.get(event) ?? []) listener(...args);
+  };
+  request.dispose = () => {
+    for (const dispose of cleanups.splice(0).reverse()) dispose();
+  };
+  return request;
 }
 
 test('HEAD has no upstream request and concurrent GETs share the cache', async (t) => {
@@ -108,7 +139,95 @@ test('route registration follows replacement of the webServer service', () => {
     let dispose;
     register({ get: () => webServer, effect: (setup) => { dispose = setup(); } });
     assert.equal(routes.get(ROUTE)?.kind, 'exact');
+    assert.equal(routes.get(ROUTE)?.auth, 'required');
     dispose();
     assert.equal(routes.size, 0);
   }
+});
+
+test('non-owner peers receive 403 without triggering upstream fetch or leaking cached quota', async (t) => {
+  const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json(usage));
+  const request = mount();
+  assert.equal(request.route.auth, 'required');
+
+  const deniedBefore = await request(ROUTE, 'GET', { principal: { kind: 'guest' } });
+  assert.equal(deniedBefore.status, 403);
+  assert.equal(deniedBefore.payload.snapshot.code, 'forbidden');
+  assert.equal(fetch.mock.callCount(), 0);
+
+  const owner = await request(ROUTE, 'GET', { principal: { kind: 'owner' } });
+  assert.equal(owner.status, 200);
+  assert.equal(owner.payload.snapshot.ok, true);
+  assert.equal(fetch.mock.callCount(), 1);
+
+  const deniedAfter = await request(`${ROUTE}?refresh=1`, 'GET', { principal: { kind: 'guest' } });
+  assert.equal(deniedAfter.status, 403);
+  assert.equal(deniedAfter.payload.snapshot.code, 'forbidden');
+  assert.equal(deniedAfter.payload.snapshot.windows, undefined);
+  assert.equal(fetch.mock.callCount(), 1);
+});
+
+test('plugin disposal and fiber.signal immediately abort in-flight fetch and clear timer', async (t) => {
+  for (const mode of ['effect', 'fiber']) {
+    let aborted = false;
+    let cleared = 0;
+    let markStarted;
+    const fetchStarted = new Promise((resolve) => {
+      markStarted = resolve;
+    });
+    const timerToken = { id: mode };
+    const origSetTimeout = globalThis.setTimeout;
+    const origClearTimeout = globalThis.clearTimeout;
+    const setTimeoutMock = t.mock.method(globalThis, 'setTimeout', () => timerToken);
+    const clearTimeoutMock = t.mock.method(globalThis, 'clearTimeout', (token) => {
+      if (token === timerToken) cleared += 1;
+    });
+    const fetchMock = t.mock.method(globalThis, 'fetch', (_url, init) => {
+      markStarted();
+      return new Promise((_resolve, reject) => {
+        init.signal.addEventListener('abort', () => {
+          aborted = true;
+          reject(init.signal.reason ?? new Error('aborted'));
+        }, { once: true });
+      });
+    });
+    const fiberController = new AbortController();
+    const request = mount({ apiKey: API_KEY }, undefined, { fiber: { signal: fiberController.signal } });
+    const pending = request();
+    await fetchStarted;
+    if (mode === 'effect') request.dispose();
+    else fiberController.abort();
+    const result = await pending;
+    assert.equal(result.status, 200);
+    assert.equal(result.payload.snapshot.code, 'pending');
+    assert.equal(aborted, true);
+    assert.ok(cleared >= 1);
+    setTimeoutMock.mock.restore();
+    clearTimeoutMock.mock.restore();
+    fetchMock.mock.restore();
+    globalThis.setTimeout = origSetTimeout;
+    globalThis.clearTimeout = origClearTimeout;
+  }
+});
+
+test('credentials/reference-updated invalidates minIntervalMs only for the configured ref', async (t) => {
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json(usage));
+  const request = mount({ apiKey: API_KEY, credentialRef: 'OPENCODE_GO_API_KEY', minIntervalMs: 15000 });
+
+  await request();
+  assert.equal(fetch.mock.callCount(), 1);
+
+  now += 1000;
+  await request();
+  assert.equal(fetch.mock.callCount(), 1);
+
+  request.emit('credentials/reference-updated', 'OTHER_API_KEY');
+  await request();
+  assert.equal(fetch.mock.callCount(), 1);
+
+  request.emit('credentials/reference-updated', 'OPENCODE_GO_API_KEY');
+  await request();
+  assert.equal(fetch.mock.callCount(), 2);
 });

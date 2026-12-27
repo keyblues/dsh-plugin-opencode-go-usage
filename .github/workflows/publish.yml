@@ -40,6 +40,9 @@ jobs:
       - name: Validate the package
         run: node scripts/validate.mjs
 
+      - name: Run tests
+        run: node --test scripts/usage.test.mjs scripts/client.test.mjs
+
       - name: Publish to npm (provenance, trusted publishing)
         run: npm publish --provenance --access public
 

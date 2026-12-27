@@ -18,7 +18,8 @@
     ".": "./index.js",
     "./client": "./client.js",
     "./locale/*.json": "./locale/*.json",
-    "./icon": "./icon.svg"
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
   },
   "files": [
     "index.js",
@@ -40,6 +41,7 @@
   },
   "scripts": {
     "validate": "node scripts/validate.mjs",
+    "test": "node --test scripts/usage.test.mjs scripts/client.test.mjs",
     "prepublishOnly": "npm run validate"
   },
   "publishConfig": {
@@ -47,7 +49,8 @@
     "registry": "https://registry.npmjs.org/"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=20",
+    "dsh": ">=0.2.0-0 <0.5.0-0"
   },
   "dsh": {
     "bundle": {
@@ -55,7 +58,6 @@
     },
     "client": {
       "platform": "web",
-      "immediately": true,
       "inject": [
         "@deepseek-ai/dsh-client-ui-conversation"
       ]

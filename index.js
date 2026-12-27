@@ -116,6 +116,9 @@ async function readJson(response) {
   }
 }
 
+/** Cordis plugin name. */
+export const name = 'opencode-go-usage';
+
 /** Cordis plugin entry. */
 export function apply(ctx, config) {
   const settings = config && typeof config === 'object' ? config : {};
@@ -127,11 +130,48 @@ export function apply(ctx, config) {
   const minIntervalMs = boundedInt(settings.minIntervalMs, DEFAULT_MIN_INTERVAL_MS, 2000, 600000);
   const fixedApiKey = typeof settings.apiKey === 'string' ? settings.apiKey.trim() : '';
 
+  const fiberSignal = ctx.fiber?.signal;
+  let disposed = fiberSignal?.aborted === true;
+  let activeController;
+
   let snapshot = { ok: false, code: 'pending', message: 'Usage has not been fetched yet.', fetchedAtMs: 0 };
   let snapshotKey;
   let refreshError;
   let nextRefreshAt = 0;
   let inflight;
+
+  function abortInflight() {
+    const controller = activeController;
+    activeController = undefined;
+    controller?.abort();
+  }
+
+  const onFiberAbort = () => {
+    disposed = true;
+    abortInflight();
+  };
+  let listeningToFiber = false;
+  if (!disposed && typeof fiberSignal?.addEventListener === 'function') {
+    fiberSignal.addEventListener('abort', onFiberAbort, { once: true });
+    listeningToFiber = true;
+  }
+
+  if (typeof ctx.effect === 'function') {
+    ctx.effect(() => () => {
+      disposed = true;
+      if (listeningToFiber && typeof fiberSignal?.removeEventListener === 'function') {
+        fiberSignal.removeEventListener('abort', onFiberAbort);
+        listeningToFiber = false;
+      }
+      abortInflight();
+    });
+  }
+
+  if (typeof ctx.on === 'function') {
+    ctx.on('credentials/reference-updated', (ref) => {
+      if (ref === credentialRef) nextRefreshAt = 0;
+    });
+  }
 
   /** Resolve the API key for one call: explicit config, then Harness credentials, then OpenCode's own file. */
   async function resolveApiKey(signal) {
@@ -163,7 +203,7 @@ export function apply(ctx, config) {
       headers: {
         authorization: `Bearer ${resolved.key}`,
         accept: 'application/json',
-        'user-agent': 'dsh-opencode-go-usage/0.1',
+        'user-agent': 'dsh-opencode-go-usage/1.1',
       },
       redirect: 'error',
       signal,
@@ -178,13 +218,20 @@ export function apply(ctx, config) {
 
   /** Bound the complete attempt, including credential lookup and the response body. */
   async function fetchUsage() {
+    if (disposed || fiberSignal?.aborted) return;
     const controller = new AbortController();
     const { signal } = controller;
+    activeController = controller;
     let timer;
+    let onAbort;
     const deadline = new Promise((_, reject) => {
+      onAbort = () => {
+        clearTimeout(timer);
+        reject(signal.reason);
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
       timer = setTimeout(() => {
         controller.abort();
-        reject(signal.reason);
       }, REQUEST_TIMEOUT_MS);
     });
     let resolved;
@@ -199,13 +246,17 @@ export function apply(ctx, config) {
         deadline,
       ]);
     } catch {
+      if (disposed || fiberSignal?.aborted) return;
       result = signal.aborted
         ? { ok: false, code: 'timeout', message: 'The OpenCode Go usage request timed out.' }
         : { ok: false, code: 'network_error', message: 'Could not reach the OpenCode Go usage API.' };
     } finally {
       clearTimeout(timer);
+      signal.removeEventListener('abort', onAbort);
+      if (activeController === controller) activeController = undefined;
     }
 
+    if (disposed || fiberSignal?.aborted) return;
     if (!result.ok && snapshot.ok && !ACCESS_ERRORS.has(result.code) && (!resolved || resolved.key === snapshotKey)) {
       refreshError = result.code;
       return;
@@ -217,10 +268,13 @@ export function apply(ctx, config) {
 
   /** Rate-limit automatic attempts even when the last successful reading is older. */
   function ensureFresh(force) {
+    if (disposed || fiberSignal?.aborted) return undefined;
     if (!force && performance.now() < nextRefreshAt) return undefined;
     if (inflight === undefined) {
       inflight = fetchUsage().finally(() => {
-        nextRefreshAt = performance.now() + minIntervalMs;
+        if (!disposed && !fiberSignal?.aborted) {
+          nextRefreshAt = performance.now() + minIntervalMs;
+        }
         inflight = undefined;
       });
     }
@@ -235,7 +289,19 @@ export function apply(ctx, config) {
   }
 
   /** Answer one route request; always ends the response, including on an unexpected failure. */
-  async function handleRoute(req, res) {
+  async function handleRoute(req, res, peer) {
+    if (peer !== undefined && peer?.principal?.kind !== undefined && peer.principal.kind !== 'owner') {
+      if (!res.destroyed) {
+        sendSnapshot(res, req.method ?? 'GET', 403, {
+          ok: false,
+          code: 'forbidden',
+          message: 'Only the Host owner can view OpenCode Go usage.',
+          fetchedAtMs: Date.now(),
+          source: 'host',
+        });
+      }
+      return;
+    }
     const method = req.method ?? 'GET';
     if (method !== 'GET' && method !== 'HEAD') {
       res.statusCode = 405;
@@ -262,9 +328,10 @@ export function apply(ctx, config) {
       server.register({
         kind: 'exact',
         path: ROUTE_PATH,
-        handler: async (req, res) => {
+        auth: 'required',
+        handler: async (req, res, peer) => {
           try {
-            await handleRoute(req, res);
+            await handleRoute(req, res, peer);
           } catch {
             if (res.destroyed || res.writableEnded) return;
             if (res.headersSent) res.end();

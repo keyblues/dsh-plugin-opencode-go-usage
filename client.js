@@ -7,9 +7,129 @@
  * Clicking the pill opens a detail card, matching the neighbouring context
  * and session-stats meters.
  */
-window.__ModuleLoader__.load({
-  id: 'dsh-plugin-opencode-go-usage',
-  factory(require) {
+(() => {
+  const CSS = `
+[data-composer-dock]:has(.ocgu_anchor){
+  box-sizing:border-box;
+  width:100%;
+  flex-wrap:wrap;
+  row-gap:2px;
+  container:ocgu-dock / inline-size;
+}
+.ocgu_anchor{min-width:0;max-width:100%;font-size:calc(var(--dsh-content-font-size-secondary,13px) - 1px);line-height:calc(20px + var(--dsh-content-font-delta-secondary,0px));display:inline-flex}
+.ocgu_pill{
+  box-sizing:border-box;
+  display:inline-flex;
+  flex-wrap:wrap;
+  align-items:center;
+  justify-content:center;
+  gap:0 6px;
+  max-width:100%;
+  padding:1px 8px;
+  border:0;
+  border-radius:var(--dsw-radius-sm);
+  background:transparent;
+  color:var(--dsw-alias-label-tertiary);
+  font:inherit;
+  font-variant-numeric:tabular-nums;
+  cursor:pointer;
+}
+.ocgu_pill[aria-expanded=true]{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-secondary)}
+@media (hover:hover){.ocgu_pill:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-secondary)}}
+.ocgu_mark,.ocgu_seg{align-items:center;gap:5px;display:inline-flex;white-space:nowrap}
+.ocgu_dot{width:6px;height:6px;border-radius:50%;background:var(--dsw-alias-label-tertiary);flex:none}
+.ocgu_dot[data-tone=warn]{background:var(--dsw-alias-state-warn-primary)}
+.ocgu_dot[data-tone=danger],.ocgu_dot[data-tone=error]{background:var(--dsw-alias-state-error-primary)}
+.ocgu_dot[data-tone=muted]{background:var(--dsw-alias-label-tertiary)}
+.ocgu_brand{font-weight:400;color:inherit;letter-spacing:.01em}
+.ocgu_ring{flex:none}
+.ocgu_ring_track{fill:none;stroke:var(--dsw-alias-border-l3);stroke-width:2px}
+.ocgu_ring_fill{fill:none;stroke:var(--dsw-alias-label-tertiary);stroke-width:2px;stroke-linecap:round;transition:stroke-dasharray .35s ease}
+.ocgu_ring_fill[data-tone=warn]{stroke:var(--dsw-alias-state-warn-primary)}
+.ocgu_ring_fill[data-tone=danger]{stroke:var(--dsw-alias-state-error-primary)}
+.ocgu_sep{color:var(--dsw-alias-separator-primary);margin:0 2px}
+.ocgu_status{min-width:0;white-space:normal;overflow-wrap:anywhere}
+.ocgu_pill[data-tone=error] .ocgu_status{color:var(--dsw-alias-state-error-primary)}
+@container ocgu-dock (max-width:460px){
+  .ocgu_pill{gap:0 5px;padding-inline:5px}
+  .ocgu_mark,.ocgu_seg{gap:3px}
+  .ocgu_sep{display:none}
+}
+@container ocgu-dock (max-width:340px){
+  .ocgu_seg .ocgu_ring{display:none}
+  .ocgu_seg[data-tone=warn] .ocgu_pct{color:var(--dsw-alias-state-warn-primary)}
+  .ocgu_seg[data-tone=danger] .ocgu_pct{color:var(--dsw-alias-state-error-primary)}
+}
+.ocgu_panel{
+  position:fixed;
+  top:max(var(--ocgu-panel-top, 0px), var(--dsh-frame-overlay-top, 0px));
+  z-index:1100;
+  box-sizing:border-box;
+  width:max-content;
+  min-width:min(300px, var(--ocgu-available-width));
+  max-width:min(440px, var(--ocgu-available-width));
+  max-height:calc(var(--ocgu-viewport-bottom) - max(var(--ocgu-viewport-top), var(--dsh-frame-overlay-top, 0px)));
+  padding:clamp(8px, calc(var(--ocgu-available-width) / 24), 16px);
+  border:0;
+  border-radius:var(--dsw-radius-lg);
+  background:var(--dsw-specific-menu);
+  backdrop-filter:var(--dsw-menu-backdrop-filter);
+  --dsw-elevation-stroke-color:var(--dsw-alias-border-l1);
+  box-shadow:var(--dsw-elevation-prominent);
+  --dsh-scrollbar-thumb:var(--dsw-alias-scrollbar-bg-l2);
+  --dsh-scrollbar-thumb-hover:var(--dsw-alias-scrollbar-hover-l2);
+  color:var(--dsw-alias-label-secondary);
+  font-size:12px;
+  line-height:18px;
+  overflow:auto;
+  overflow-wrap:anywhere;
+  overscroll-behavior:contain;
+  visibility:hidden;
+  outline:none;
+}
+.ocgu_panel_titleRow{align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px 12px;margin-bottom:8px;font-weight:500;color:var(--dsw-alias-label-primary);display:flex}
+.ocgu_panel_titleLabel{align-items:center;gap:6px;min-width:0;display:inline-flex}
+.ocgu_panel_titleIcon{display:inline-flex;flex:none;color:var(--dsw-alias-label-tertiary)}
+.ocgu_panel_titleText{min-width:0}
+.ocgu_panel_titleValue{align-items:baseline;gap:4px;flex:none;display:inline-flex;font-variant-numeric:tabular-nums}
+.ocgu_panel_titleValueLabel{color:var(--dsw-alias-label-tertiary);font-weight:400;font-size:11px}
+.ocgu_panel_titleValuePercent{font-weight:500;font-variant-numeric:tabular-nums}
+.ocgu_panel_titleValuePercent[data-tone=warn]{color:var(--dsw-alias-state-warn-primary)}
+.ocgu_panel_titleValuePercent[data-tone=danger]{color:var(--dsw-alias-state-error-primary)}
+.ocgu_panel_titleRule{border-top:1px solid var(--dsw-alias-border-l2);margin-bottom:10px}
+.ocgu_panel_status{color:var(--dsw-alias-label-secondary)}
+.ocgu_panel_message{color:var(--dsw-alias-label-tertiary);margin-top:2px}
+.ocgu_panel_details{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px 12px;margin:0}
+.ocgu_panel_dt{color:var(--dsw-alias-label-tertiary);min-width:0}
+.ocgu_panel_dd{color:var(--dsw-alias-label-secondary);font-variant-numeric:tabular-nums;text-align:right;min-width:0;font-weight:500}
+.ocgu_panel_dd[data-tone=warn]{color:var(--dsw-alias-state-warn-primary)}
+.ocgu_panel_dd[data-tone=danger]{color:var(--dsw-alias-state-error-primary)}
+.ocgu_panel_bar{grid-column:1 / -1;height:4px;border-radius:999px;background:var(--dsw-alias-interactive-bg-hover);overflow:hidden}
+.ocgu_panel_fill{height:100%;border-radius:999px;background:var(--dsw-alias-brand-primary);display:block;transition:width .35s ease}
+.ocgu_panel_fill[data-tone=warn]{background:var(--dsw-alias-state-warn-primary)}
+.ocgu_panel_fill[data-tone=danger]{background:var(--dsw-alias-state-error-primary)}
+.ocgu_panel_meta{grid-column:1 / -1;color:var(--dsw-alias-label-tertiary);font-size:11px;font-variant-numeric:tabular-nums}
+.ocgu_panel_note{color:var(--dsw-alias-label-tertiary);margin-top:12px;border-top:1px solid var(--dsw-alias-border-l2);padding-top:8px}
+.ocgu_panel_footer{align-items:flex-end;flex-wrap:wrap;gap:6px 8px;border-top:1px solid var(--dsw-alias-border-l2);margin-top:12px;padding-top:8px;display:flex}
+.ocgu_panel_footerInfo{display:flex;flex:1 1 auto;flex-direction:column;min-width:0}
+.ocgu_panel_source,.ocgu_panel_updated{color:var(--dsw-alias-label-tertiary);font-size:11px}
+.ocgu_panel_updated{font-variant-numeric:tabular-nums}
+.ocgu_panel_refresh{margin-left:auto;box-sizing:border-box;border-radius:var(--dsw-radius-sm);color:var(--dsw-alias-label-secondary);background:var(--dsw-alias-interactive-bg-hover);border:none;cursor:pointer;font:inherit;font-size:11px;padding:3px 10px;flex:none}
+@media (hover:hover){.ocgu_panel_refresh:hover{color:var(--dsw-alias-label-primary)}}
+.ocgu_panel_refresh:disabled{cursor:default;opacity:.6}
+@media (prefers-reduced-motion:reduce){
+  .ocgu_ring_fill,.ocgu_panel_fill{transition:none}
+}
+`;
+
+  window.__ModuleLoader__.load({
+    id: 'dsh-plugin-opencode-go-usage',
+    meta: () => ({
+      stylesheets: {
+        'opencode-go-usage.css': { text: () => CSS },
+      },
+    }),
+    factory(require) {
     const React = require('react');
     const ReactDOM = require('react-dom');
     const h = React.createElement;
@@ -60,6 +180,7 @@ window.__ModuleLoader__.load({
         'code.timeout': 'Request timed out',
         'code.unexpected_payload': 'Unexpected response',
         'code.internal_error': 'Host error',
+        'code.forbidden': 'Owner access only',
         'code.pending': 'Waiting for first reading',
         'code.host_unreachable': 'Usage route unreachable',
         'unit.min': '{n}m',
@@ -102,6 +223,7 @@ window.__ModuleLoader__.load({
         'code.timeout': '请求超时',
         'code.unexpected_payload': '响应格式异常',
         'code.internal_error': 'Host 内部错误',
+        'code.forbidden': '仅宿主拥有者可查看',
         'code.pending': '等待首次读取',
         'code.host_unreachable': '用量路由不可达',
         'unit.min': '{n} 分',
@@ -227,16 +349,18 @@ window.__ModuleLoader__.load({
         const trigger = triggerRef.current;
         const panel = panelRef.current;
         if (!open || !trigger || !panel) return undefined;
+        const doc = trigger.ownerDocument ?? document;
+        const win = doc.defaultView ?? window;
         const dock = trigger.closest('[data-composer-dock]');
-        const viewport = window.visualViewport;
+        const viewport = win.visualViewport;
 
         const place = () => {
           const rect = trigger.getBoundingClientRect();
           const dockRect = dock?.getBoundingClientRect();
           const viewX = viewport?.offsetLeft ?? 0;
           const viewY = viewport?.offsetTop ?? 0;
-          const viewWidth = viewport?.width ?? document.documentElement.clientWidth;
-          const viewHeight = viewport?.height ?? document.documentElement.clientHeight;
+          const viewWidth = viewport?.width ?? doc.documentElement.clientWidth;
+          const viewHeight = viewport?.height ?? doc.documentElement.clientHeight;
           const viewLeft = viewX + PANEL_MARGIN;
           const viewRight = viewX + viewWidth - PANEL_MARGIN;
           const topEdge = viewY + PANEL_MARGIN;
@@ -267,38 +391,45 @@ window.__ModuleLoader__.load({
         let frame;
         const schedule = () => {
           if (frame !== undefined) return;
-          frame = window.requestAnimationFrame(() => {
+          frame = win.requestAnimationFrame(() => {
             frame = undefined;
             place();
           });
         };
-        const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(schedule) : null;
-        observer?.observe(trigger);
-        observer?.observe(panel);
-        if (dock) observer?.observe(dock);
-        window.addEventListener('resize', schedule);
-        window.addEventListener('scroll', schedule, { capture: true, passive: true });
+        const ResizeObs = win.ResizeObserver ?? (typeof ResizeObserver === 'function' ? ResizeObserver : null);
+        const observer = typeof ResizeObs === 'function' ? new ResizeObs(schedule) : null;
+        const observed = new Set([trigger, panel, dock, dock?.parentElement, dock?.parentElement?.parentElement]);
+        for (const node of observed) {
+          if (node) observer?.observe(node);
+        }
+        win.addEventListener('resize', schedule);
+        win.addEventListener('scroll', schedule, { capture: true, passive: true });
         viewport?.addEventListener('resize', schedule);
         viewport?.addEventListener('scroll', schedule);
         return () => {
-          if (frame !== undefined) window.cancelAnimationFrame(frame);
+          if (frame !== undefined) win.cancelAnimationFrame(frame);
           observer?.disconnect();
-          window.removeEventListener('resize', schedule);
-          window.removeEventListener('scroll', schedule, true);
+          win.removeEventListener('resize', schedule);
+          win.removeEventListener('scroll', schedule, true);
           viewport?.removeEventListener('resize', schedule);
           viewport?.removeEventListener('scroll', schedule);
         };
       }, [open, triggerRef, panelRef]);
     }
 
-    /** Close the card on Escape or a pointerdown outside both the trigger and the card. */
+    /** Close the card on Escape or a pointerdown/click outside both the trigger and the card. */
     function useDismiss(open, close, triggerRef, panelRef) {
       React.useEffect(() => {
         if (!open) return undefined;
+        const doc = triggerRef.current?.ownerDocument ?? document;
+        const isOutside = (target) =>
+          !triggerRef.current?.contains(target) && !panelRef.current?.contains(target);
         const onPointerDown = (event) => {
-          const target = event.target;
-          if (triggerRef.current?.contains(target) || panelRef.current?.contains(target)) return;
-          close();
+          if (isOutside(event.target)) close();
+        };
+        // Keyboard activation of a sibling dock pill emits click without pointerdown.
+        const onClick = (event) => {
+          if (isOutside(event.target)) close();
         };
         const onKeyDown = (event) => {
           if (event.key !== 'Escape' || event.defaultPrevented) return;
@@ -306,11 +437,13 @@ window.__ModuleLoader__.load({
           close();
           triggerRef.current?.focus({ preventScroll: true });
         };
-        document.addEventListener('pointerdown', onPointerDown, true);
-        document.addEventListener('keydown', onKeyDown);
+        doc.addEventListener('pointerdown', onPointerDown, true);
+        doc.addEventListener('click', onClick, true);
+        doc.addEventListener('keydown', onKeyDown);
         return () => {
-          document.removeEventListener('pointerdown', onPointerDown, true);
-          document.removeEventListener('keydown', onKeyDown);
+          doc.removeEventListener('pointerdown', onPointerDown, true);
+          doc.removeEventListener('click', onClick, true);
+          doc.removeEventListener('keydown', onKeyDown);
         };
       }, [open, close, triggerRef, panelRef]);
     }
@@ -465,7 +598,7 @@ window.__ModuleLoader__.load({
 
     function schedulePoll() {
       clearTimeout(pollTimer);
-      if (usageListeners.size > 0 && !document.hidden && !pendingRequest) {
+      if (usageListeners.size > 0 && !document.hidden && !pendingRequest && usageState.snapshot?.hidden !== true) {
         pollTimer = setTimeout(loadUsage, Math.max(0, nextPollAt - performance.now()));
       }
     }
@@ -504,17 +637,24 @@ window.__ModuleLoader__.load({
       try {
         const url = force ? `${ROUTE}?refresh=1` : ROUTE;
         const response = await fetch(url, { cache: 'no-store', headers: { accept: 'application/json' }, signal: controller.signal });
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        const payload = await response.json();
         if (pendingRequest !== request) return;
-        const reading = payload?.snapshot;
-        const validWindows = reading?.ok === true && WINDOW_KEYS.every((key) => Number.isFinite(reading.windows?.[key]?.percent));
-        if (reading?.ok === false || validWindows) {
-          snapshot = reading;
-          refreshError = typeof payload.refreshError === 'string' ? payload.refreshError : null;
-          if (Number.isFinite(payload.now)) serverClockOffsetMs = payload.now - performance.now();
+        if (response.status === 403) {
+          snapshot = { ok: false, code: 'forbidden', hidden: true };
+          refreshError = null;
+        } else if (!response.ok) {
+          throw new Error(`HTTP ${response.status}`);
         } else {
-          refreshError = 'unexpected_payload';
+          const payload = await response.json();
+          if (pendingRequest !== request) return;
+          const reading = payload?.snapshot;
+          const validWindows = reading?.ok === true && WINDOW_KEYS.every((key) => Number.isFinite(reading.windows?.[key]?.percent));
+          if (reading?.ok === false || validWindows) {
+            snapshot = reading;
+            refreshError = typeof payload.refreshError === 'string' ? payload.refreshError : null;
+            if (Number.isFinite(payload.now)) serverClockOffsetMs = payload.now - performance.now();
+          } else {
+            refreshError = 'unexpected_payload';
+          }
         }
       } catch (error) {
         refreshError = controller.signal.aborted ? 'timeout' : error instanceof SyntaxError ? 'unexpected_payload' : 'host_unreachable';
@@ -540,13 +680,21 @@ window.__ModuleLoader__.load({
     function OpenCodeGoUsageMeter(props) {
       const t = React.useMemo(() => makeTranslator(props?.t), [props?.t]);
       const { snapshot, busy, refreshError } = React.useSyncExternalStore(subscribeUsage, getUsageState);
+      const Portal = typeof props?.useDocumentPortal === 'function' ? props.useDocumentPortal() : null;
+      const hidden = snapshot?.hidden === true;
       const [open, setOpen] = React.useState(false);
       const triggerRef = React.useRef(null);
       const panelRef = React.useRef(null);
       const close = React.useCallback(() => setOpen(false), []);
 
-      useDismiss(open, close, triggerRef, panelRef);
-      useAnchoredPlacement(open, triggerRef, panelRef);
+      React.useEffect(() => {
+        if (hidden && open) setOpen(false);
+      }, [hidden, open]);
+
+      useDismiss(open && !hidden, close, triggerRef, panelRef);
+      useAnchoredPlacement(open && !hidden, triggerRef, panelRef);
+
+      if (hidden) return null;
 
       const ready = snapshot?.ok === true;
       const loading = snapshot === null;
@@ -579,18 +727,18 @@ window.__ModuleLoader__.load({
         ? segments
         : h('span', { className: 'ocgu_status' }, loading ? '···' : errorText(snapshot, t));
 
+      const panelNode = h(UsagePanel, {
+        snapshot,
+        refreshError,
+        busy,
+        t,
+        panelRef,
+        onRefresh: () => void loadUsage(true),
+      });
       const panel = open
-        ? ReactDOM.createPortal(
-            h(UsagePanel, {
-              snapshot,
-              refreshError,
-              busy,
-              t,
-              panelRef,
-              onRefresh: () => void loadUsage(true),
-            }),
-            document.body,
-          )
+        ? Portal
+          ? h(Portal, null, panelNode)
+          : ReactDOM.createPortal(panelNode, triggerRef.current?.ownerDocument?.body ?? document.body)
         : null;
 
       return h(
@@ -624,120 +772,11 @@ window.__ModuleLoader__.load({
       );
     }
 
-    const CSS = `
-[data-composer-dock]:has(.ocgu_anchor){
-  box-sizing:border-box;
-  width:100%;
-  flex-wrap:wrap;
-  row-gap:2px;
-  container:ocgu-dock / inline-size;
-}
-.ocgu_anchor{min-width:0;max-width:100%;font-size:calc(var(--dsh-content-font-size-secondary,13px) - 1px);line-height:calc(20px + var(--dsh-content-font-delta-secondary,0px));display:inline-flex}
-.ocgu_pill{
-  box-sizing:border-box;
-  display:inline-flex;
-  flex-wrap:wrap;
-  align-items:center;
-  justify-content:center;
-  gap:0 6px;
-  max-width:100%;
-  padding:1px 8px;
-  border:0;
-  border-radius:var(--dsw-radius-sm);
-  background:transparent;
-  color:var(--dsw-alias-label-tertiary);
-  font:inherit;
-  font-variant-numeric:tabular-nums;
-  cursor:pointer;
-}
-.ocgu_pill:hover,.ocgu_pill[aria-expanded=true]{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-secondary)}
-.ocgu_mark,.ocgu_seg{align-items:center;gap:5px;display:inline-flex;white-space:nowrap}
-.ocgu_dot{width:6px;height:6px;border-radius:50%;background:var(--dsw-alias-label-tertiary);flex:none}
-.ocgu_dot[data-tone=warn]{background:var(--dsw-alias-state-warn-primary)}
-.ocgu_dot[data-tone=danger],.ocgu_dot[data-tone=error]{background:var(--dsw-alias-state-error-primary)}
-.ocgu_dot[data-tone=muted]{background:var(--dsw-alias-label-tertiary)}
-.ocgu_brand{font-weight:400;color:inherit;letter-spacing:.01em}
-.ocgu_ring{flex:none}
-.ocgu_ring_track{fill:none;stroke:var(--dsw-alias-border-l3);stroke-width:2px}
-.ocgu_ring_fill{fill:none;stroke:var(--dsw-alias-label-tertiary);stroke-width:2px;stroke-linecap:round;transition:stroke-dasharray .35s ease}
-.ocgu_ring_fill[data-tone=warn]{stroke:var(--dsw-alias-state-warn-primary)}
-.ocgu_ring_fill[data-tone=danger]{stroke:var(--dsw-alias-state-error-primary)}
-.ocgu_sep{color:var(--dsw-alias-separator-primary);margin:0 2px}
-.ocgu_status{min-width:0;white-space:normal;overflow-wrap:anywhere}
-.ocgu_pill[data-tone=error] .ocgu_status{color:var(--dsw-alias-state-error-primary)}
-@container ocgu-dock (max-width:460px){
-  .ocgu_pill{gap:0 5px;padding-inline:5px}
-  .ocgu_mark,.ocgu_seg{gap:3px}
-  .ocgu_sep{display:none}
-}
-@container ocgu-dock (max-width:340px){
-  .ocgu_seg .ocgu_ring{display:none}
-  .ocgu_seg[data-tone=warn] .ocgu_pct{color:var(--dsw-alias-state-warn-primary)}
-  .ocgu_seg[data-tone=danger] .ocgu_pct{color:var(--dsw-alias-state-error-primary)}
-}
-.ocgu_panel{
-  position:fixed;
-  top:max(var(--ocgu-panel-top, 0px), var(--dsh-frame-overlay-top, 0px));
-  z-index:1100;
-  box-sizing:border-box;
-  width:max-content;
-  min-width:min(300px, var(--ocgu-available-width));
-  max-width:min(440px, var(--ocgu-available-width));
-  max-height:calc(var(--ocgu-viewport-bottom) - max(var(--ocgu-viewport-top), var(--dsh-frame-overlay-top, 0px)));
-  padding:clamp(8px, calc(var(--ocgu-available-width) / 24), 16px);
-  border:0;
-  border-radius:var(--dsw-radius-lg);
-  background:var(--dsw-specific-menu);
-  backdrop-filter:var(--dsw-menu-backdrop-filter);
-  --dsw-elevation-stroke-color:var(--dsw-alias-border-l1);
-  box-shadow:var(--dsw-elevation-prominent);
-  color:var(--dsw-alias-label-secondary);
-  font-size:12px;
-  line-height:18px;
-  overflow:auto;
-  overflow-wrap:anywhere;
-  overscroll-behavior:contain;
-  visibility:hidden;
-  outline:none;
-}
-.ocgu_panel_titleRow{align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px 12px;margin-bottom:8px;font-weight:500;color:var(--dsw-alias-label-primary);display:flex}
-.ocgu_panel_titleLabel{align-items:center;gap:6px;min-width:0;display:inline-flex}
-.ocgu_panel_titleIcon{display:inline-flex;flex:none;color:var(--dsw-alias-label-tertiary)}
-.ocgu_panel_titleText{min-width:0}
-.ocgu_panel_titleValue{align-items:baseline;gap:4px;flex:none;display:inline-flex;font-variant-numeric:tabular-nums}
-.ocgu_panel_titleValueLabel{color:var(--dsw-alias-label-tertiary);font-weight:400;font-size:11px}
-.ocgu_panel_titleValuePercent{font-weight:500;font-variant-numeric:tabular-nums}
-.ocgu_panel_titleValuePercent[data-tone=warn]{color:var(--dsw-alias-state-warn-primary)}
-.ocgu_panel_titleValuePercent[data-tone=danger]{color:var(--dsw-alias-state-error-primary)}
-.ocgu_panel_titleRule{border-top:1px solid var(--dsw-alias-border-l2);margin-bottom:10px}
-.ocgu_panel_status{color:var(--dsw-alias-label-secondary)}
-.ocgu_panel_message{color:var(--dsw-alias-label-tertiary);margin-top:2px}
-.ocgu_panel_details{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px 12px;margin:0}
-.ocgu_panel_dt{color:var(--dsw-alias-label-tertiary);min-width:0}
-.ocgu_panel_dd{color:var(--dsw-alias-label-secondary);font-variant-numeric:tabular-nums;text-align:right;min-width:0;font-weight:500}
-.ocgu_panel_dd[data-tone=warn]{color:var(--dsw-alias-state-warn-primary)}
-.ocgu_panel_dd[data-tone=danger]{color:var(--dsw-alias-state-error-primary)}
-.ocgu_panel_bar{grid-column:1 / -1;height:4px;border-radius:999px;background:var(--dsw-alias-interactive-bg-hover);overflow:hidden}
-.ocgu_panel_fill{height:100%;border-radius:999px;background:var(--dsw-alias-brand-primary);display:block;transition:width .35s ease}
-.ocgu_panel_fill[data-tone=warn]{background:var(--dsw-alias-state-warn-primary)}
-.ocgu_panel_fill[data-tone=danger]{background:var(--dsw-alias-state-error-primary)}
-.ocgu_panel_meta{grid-column:1 / -1;color:var(--dsw-alias-label-tertiary);font-size:11px;font-variant-numeric:tabular-nums}
-.ocgu_panel_note{color:var(--dsw-alias-label-tertiary);margin-top:12px;border-top:1px solid var(--dsw-alias-border-l2);padding-top:8px}
-.ocgu_panel_footer{align-items:flex-end;flex-wrap:wrap;gap:6px 8px;border-top:1px solid var(--dsw-alias-border-l2);margin-top:12px;padding-top:8px;display:flex}
-.ocgu_panel_footerInfo{display:flex;flex:1 1 auto;flex-direction:column;min-width:0}
-.ocgu_panel_source,.ocgu_panel_updated{color:var(--dsw-alias-label-tertiary);font-size:11px}
-.ocgu_panel_updated{font-variant-numeric:tabular-nums}
-.ocgu_panel_refresh{margin-left:auto;box-sizing:border-box;border-radius:var(--dsw-radius-sm);color:var(--dsw-alias-label-secondary);background:var(--dsw-alias-interactive-bg-hover);border:none;cursor:pointer;font:inherit;font-size:11px;padding:3px 10px;flex:none}
-.ocgu_panel_refresh:hover{color:var(--dsw-alias-label-primary)}
-.ocgu_panel_refresh:disabled{cursor:default;opacity:.6}
-@media (prefers-reduced-motion:reduce){
-  .ocgu_ring_fill,.ocgu_panel_fill{transition:none}
-}
-`;
-
-    /** Register the meter in the composer dock and own its stylesheet. */
+    /** Register the meter in the composer dock and own the stylesheet on legacy clients. */
     function apply(ctx) {
-      const locale = ctx.get('locale');
+      const readService = 'get' in ctx && typeof ctx.get === 'function' ? ctx.get : undefined;
+      const locale = readService ? readService.call(ctx, 'locale') : undefined;
+      const modules = readService ? readService.call(ctx, 'modules') : undefined;
       if (locale && typeof locale.register === 'function') {
         try {
           ctx.effect(() => {
@@ -764,16 +803,19 @@ window.__ModuleLoader__.load({
         }
       }
 
-      ctx.effect(() => {
-        const tag = document.createElement('style');
-        tag.dataset.plugin = 'dsh-plugin-opencode-go-usage';
-        tag.dataset.pluginCss = 'opencode-go-usage.css';
-        tag.textContent = CSS;
-        document.head.appendChild(tag);
-        return () => {
-          tag.remove();
-        };
-      });
+      // DSH 0.3+ installs CSS from meta().stylesheets; only older clients need a manual <style>.
+      if (typeof modules?.activeRecords !== 'function') {
+        ctx.effect(() => {
+          const tag = document.createElement('style');
+          tag.dataset.plugin = 'dsh-plugin-opencode-go-usage';
+          tag.dataset.pluginCss = 'opencode-go-usage.css';
+          tag.textContent = CSS;
+          document.head.appendChild(tag);
+          return () => {
+            tag.remove();
+          };
+        });
+      }
 
       ctx.slots.inject('conversation.composer.dock', () =>
         ctx.slots.register(
@@ -792,5 +834,6 @@ window.__ModuleLoader__.load({
       inject: ['slots'],
       apply,
     };
-  },
-});
+    },
+  });
+})();
