@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.1.1 — 2026-12-29
+
+- Host: fall back to the default `minIntervalMs` on empty/whitespace config
+  strings, reject API keys containing invalid HTTP header characters as
+  `unauthorized` before calling `fetch`, preserve abort errors when reading
+  OpenCode auth files, prevent in-flight fetches from overwriting a concurrent
+  `credentials/reference-updated` invalidation, and parse `refresh=1` safely
+  without throwing on malformed request URLs.
+- Client: bind anchored placement to the mounted panel element so deferred
+  `useDocumentPortal` renders reveal and position reliably, account for
+  `--dsh-frame-overlay-top` to avoid overlapping the trigger pill, handle
+  `Escape` in capture phase with `stopPropagation`, avoid dismissing on
+  inside-panel pointer drags or non-Node targets, surface JSON `500`
+  `internal_error` snapshots while preserving valid readings on `500` or
+  `pending`, render `pending` with muted tone, align date/time formatting with
+  the active translator locale, and fall back cleanly on unknown key sources.
+- Added regression tests in `scripts/usage.test.mjs` and
+  `scripts/client.test.mjs`.
+
 ## 1.1.0 — 2026-12-27
 
 Adapt to `dsh-v0.4.0-rc.1` (while remaining compatible with DSH `0.2.x` and `0.3.x`):
