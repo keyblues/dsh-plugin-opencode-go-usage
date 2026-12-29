@@ -288,6 +288,14 @@
       return localized === key ? t('error') : localized;
     }
 
+    /** Localized key-source label, falling back to the raw source name when unknown. */
+    function sourceText(snapshot, t) {
+      const source = typeof snapshot?.source === 'string' && snapshot.source !== '' ? snapshot.source : 'none';
+      const key = `panel.source.${source}`;
+      const localized = t(key);
+      return localized === key ? source : localized;
+    }
+
     /**
      * Screen-reader summary of the trigger. The full reading lives in the
      * click-open card, so nothing is rendered on hover.
@@ -316,7 +324,7 @@
         } catch {
           return fallbackTranslate(key, params);
         }
-        return value === undefined || value === key ? fallbackTranslate(key, params) : value;
+        return typeof value !== 'string' || value === '' || value === key ? fallbackTranslate(key, params) : value;
       };
     }
 
@@ -343,11 +351,17 @@
       );
     }
 
+    /** Safely check whether an event target or composed path lies inside a DOM root. */
+    function containsTarget(root, target, path) {
+      if (!root) return false;
+      if (Array.isArray(path) && path.includes(root)) return true;
+      return Boolean(target && typeof target.nodeType === 'number' && root.contains(target));
+    }
+
     /** Keep the portaled card inside the visible viewport and the composer width. */
-    function useAnchoredPlacement(open, triggerRef, panelRef) {
+    function useAnchoredPlacement(open, triggerRef, panel) {
       React.useLayoutEffect(() => {
         const trigger = triggerRef.current;
-        const panel = panelRef.current;
         if (!open || !trigger || !panel) return undefined;
         const doc = trigger.ownerDocument ?? document;
         const win = doc.defaultView ?? window;
@@ -375,11 +389,17 @@
           panel.style.setProperty('--ocgu-available-width', `${Math.max(0, rightEdge - leftEdge)}px`);
           panel.style.setProperty('--ocgu-viewport-top', `${topEdge}px`);
           panel.style.setProperty('--ocgu-viewport-bottom', `${bottomEdge}px`);
+          let overlayTop = 0;
+          if (typeof win.getComputedStyle === 'function') {
+            const parsed = Number.parseFloat(win.getComputedStyle(panel).getPropertyValue('--dsh-frame-overlay-top'));
+            if (Number.isFinite(parsed) && parsed > 0) overlayTop = parsed;
+          }
+          const safeTopEdge = Math.max(topEdge, overlayTop);
           const { width, height } = panel.getBoundingClientRect();
           const left = Math.max(leftEdge, Math.min(rect.left, rightEdge - width));
           const above = rect.top - PANEL_GAP - height;
           const below = rect.bottom + PANEL_GAP;
-          const top = above >= topEdge ? above : Math.max(topEdge, Math.min(below, bottomEdge - height));
+          const top = above >= safeTopEdge ? above : Math.max(safeTopEdge, Math.min(below, bottomEdge - height));
           panel.style.left = `${left}px`;
           panel.style.setProperty('--ocgu-panel-top', `${top}px`);
         };
@@ -414,7 +434,7 @@
           viewport?.removeEventListener('resize', schedule);
           viewport?.removeEventListener('scroll', schedule);
         };
-      }, [open, triggerRef, panelRef]);
+      }, [open, triggerRef, panel]);
     }
 
     /** Close the card on Escape or a pointerdown/click outside both the trigger and the card. */
@@ -422,28 +442,48 @@
       React.useEffect(() => {
         if (!open) return undefined;
         const doc = triggerRef.current?.ownerDocument ?? document;
-        const isOutside = (target) =>
-          !triggerRef.current?.contains(target) && !panelRef.current?.contains(target);
+        let pointerStartedInside = false;
+        const isOutside = (event) => {
+          const path = typeof event.composedPath === 'function' ? event.composedPath() : undefined;
+          return (
+            !containsTarget(triggerRef.current, event.target, path) &&
+            !containsTarget(panelRef.current, event.target, path)
+          );
+        };
         const onPointerDown = (event) => {
-          if (isOutside(event.target)) close();
+          if (isOutside(event)) {
+            pointerStartedInside = false;
+            close();
+            return;
+          }
+          if (event.button === undefined || event.button === 0) pointerStartedInside = true;
+        };
+        const onPointerCancel = () => {
+          pointerStartedInside = false;
         };
         // Keyboard activation of a sibling dock pill emits click without pointerdown.
         const onClick = (event) => {
-          if (isOutside(event.target)) close();
+          const startedInside = pointerStartedInside;
+          pointerStartedInside = false;
+          if (startedInside && event.detail > 0) return;
+          if (isOutside(event)) close();
         };
         const onKeyDown = (event) => {
           if (event.key !== 'Escape' || event.defaultPrevented) return;
           event.preventDefault();
+          event.stopPropagation();
           close();
           triggerRef.current?.focus({ preventScroll: true });
         };
         doc.addEventListener('pointerdown', onPointerDown, true);
+        doc.addEventListener('pointercancel', onPointerCancel, true);
         doc.addEventListener('click', onClick, true);
-        doc.addEventListener('keydown', onKeyDown);
+        doc.addEventListener('keydown', onKeyDown, true);
         return () => {
           doc.removeEventListener('pointerdown', onPointerDown, true);
+          doc.removeEventListener('pointercancel', onPointerCancel, true);
           doc.removeEventListener('click', onClick, true);
-          doc.removeEventListener('keydown', onKeyDown);
+          doc.removeEventListener('keydown', onKeyDown, true);
         };
       }, [open, close, triggerRef, panelRef]);
     }
@@ -460,7 +500,12 @@
         return () => clearInterval(timer);
       }, [ready]);
 
-      const locale = detectLocale();
+      const locale =
+        t('win.weekly') === DICT.zh['win.weekly']
+          ? 'zh'
+          : t('win.weekly') === DICT.en['win.weekly']
+            ? 'en'
+            : detectLocale();
       const resetClock = React.useMemo(
         () => new Intl.DateTimeFormat(locale, { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }),
         [locale],
@@ -509,7 +554,7 @@
       const status = ready ? null : snapshot === null ? t('loading') : errorText(snapshot, t);
       const message =
         !ready && snapshot && typeof snapshot.message === 'string' && snapshot.message !== '' ? snapshot.message : null;
-      const sourceText = t(`panel.source.${snapshot?.source ?? 'none'}`);
+      const sourceLabel = sourceText(snapshot, t);
       const headlineTone = toneOf(headlinePercent);
 
       return h(
@@ -559,7 +604,7 @@
           h(
             'div',
             { className: 'ocgu_panel_footerInfo' },
-            h('div', { className: 'ocgu_panel_source' }, `${t('panel.source')}: ${sourceText}`),
+            h('div', { className: 'ocgu_panel_source' }, `${t('panel.source')}: ${sourceLabel}`),
             fetched !== ''
               ? h('div', { className: 'ocgu_panel_updated' }, `${t('tool.updated')} ${fetched}`)
               : null,
@@ -599,7 +644,7 @@
     function schedulePoll() {
       clearTimeout(pollTimer);
       if (usageListeners.size > 0 && !document.hidden && !pendingRequest && usageState.snapshot?.hidden !== true) {
-        pollTimer = setTimeout(loadUsage, Math.max(0, nextPollAt - performance.now()));
+        pollTimer = setTimeout(() => void loadUsage(false), Math.max(0, nextPollAt - performance.now()));
       }
     }
 
@@ -639,16 +684,48 @@
         const response = await fetch(url, { cache: 'no-store', headers: { accept: 'application/json' }, signal: controller.signal });
         if (pendingRequest !== request) return;
         if (response.status === 403) {
+          void response.body?.cancel?.().catch(() => {});
           snapshot = { ok: false, code: 'forbidden', hidden: true };
           refreshError = null;
         } else if (!response.ok) {
-          throw new Error(`HTTP ${response.status}`);
+          let errorSnapshot;
+          try {
+            const payload = await response.json();
+            if (pendingRequest !== request) return;
+            if (payload?.snapshot?.ok === false && typeof payload.snapshot.code === 'string') {
+              errorSnapshot = payload.snapshot;
+            }
+          } catch (error) {
+            if (pendingRequest !== request) return;
+            if (controller.signal.aborted) throw error;
+            // Non-JSON error body falls through to the HTTP error fallback below.
+          }
+          if (errorSnapshot) {
+            if (usageState.snapshot?.ok === true) {
+              refreshError = errorSnapshot.code;
+            } else {
+              snapshot = errorSnapshot;
+              refreshError = null;
+            }
+          } else {
+            void response.body?.cancel?.().catch(() => {});
+            throw new Error(`HTTP ${response.status}`);
+          }
         } else {
           const payload = await response.json();
           if (pendingRequest !== request) return;
           const reading = payload?.snapshot;
           const validWindows = reading?.ok === true && WINDOW_KEYS.every((key) => Number.isFinite(reading.windows?.[key]?.percent));
-          if (reading?.ok === false || validWindows) {
+          if (reading?.ok === false) {
+            if (reading.code === 'pending' && usageState.snapshot?.ok === true) {
+              snapshot = usageState.snapshot;
+              refreshError = null;
+            } else {
+              snapshot = reading;
+              refreshError = typeof payload.refreshError === 'string' ? payload.refreshError : null;
+            }
+            if (Number.isFinite(payload.now)) serverClockOffsetMs = payload.now - performance.now();
+          } else if (validWindows) {
             snapshot = reading;
             refreshError = typeof payload.refreshError === 'string' ? payload.refreshError : null;
             if (Number.isFinite(payload.now)) serverClockOffsetMs = payload.now - performance.now();
@@ -683,8 +760,13 @@
       const Portal = typeof props?.useDocumentPortal === 'function' ? props.useDocumentPortal() : null;
       const hidden = snapshot?.hidden === true;
       const [open, setOpen] = React.useState(false);
+      const [panelEl, setPanelEl] = React.useState(null);
       const triggerRef = React.useRef(null);
       const panelRef = React.useRef(null);
+      const assignPanelRef = React.useCallback((node) => {
+        panelRef.current = node;
+        setPanelEl(node);
+      }, []);
       const close = React.useCallback(() => setOpen(false), []);
 
       React.useEffect(() => {
@@ -692,15 +774,16 @@
       }, [hidden, open]);
 
       useDismiss(open && !hidden, close, triggerRef, panelRef);
-      useAnchoredPlacement(open && !hidden, triggerRef, panelRef);
+      useAnchoredPlacement(open && !hidden, triggerRef, panelEl);
 
       if (hidden) return null;
 
       const ready = snapshot?.ok === true;
       const loading = snapshot === null;
+      const pending = loading || snapshot.code === 'pending';
       const tone = ready
         ? toneOf(Math.max(...WINDOW_KEYS.map((key) => clampPercent(snapshot.windows[key].percent))))
-        : loading
+        : pending
           ? 'muted'
           : 'error';
       const tooltip = loading ? `${t('tool.title')} · ${t('loading')}` : buildAriaLabel(snapshot, t);
@@ -732,7 +815,7 @@
         refreshError,
         busy,
         t,
-        panelRef,
+        panelRef: assignPanelRef,
         onRefresh: () => void loadUsage(true),
       });
       const panel = open
@@ -783,7 +866,8 @@
             const disposers = [];
             for (const localeId of Object.keys(DICT)) {
               try {
-                disposers.push(locale.register(NS, localeId, DICT[localeId]));
+                const dispose = locale.register(NS, localeId, DICT[localeId]);
+                if (typeof dispose === 'function') disposers.push(dispose);
               } catch {
                 // A locale the deployment does not ship can be skipped.
               }

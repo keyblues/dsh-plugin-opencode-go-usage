@@ -231,3 +231,85 @@ test('credentials/reference-updated invalidates minIntervalMs only for the confi
   await request();
   assert.equal(fetch.mock.callCount(), 2);
 });
+
+test('empty or whitespace minIntervalMs falls back to the default 15000ms interval', async (t) => {
+  for (const minIntervalMs of ['', '   ']) {
+    let now = 0;
+    const nowMock = t.mock.method(performance, 'now', () => now);
+    const fetchMock = t.mock.method(globalThis, 'fetch', async () => Response.json(usage));
+    const request = mount({ apiKey: API_KEY, minIntervalMs });
+
+    await request();
+    assert.equal(fetchMock.mock.callCount(), 1);
+
+    now = 2500;
+    await request();
+    assert.equal(fetchMock.mock.callCount(), 1);
+
+    now = 15000;
+    await request();
+    assert.equal(fetchMock.mock.callCount(), 2);
+
+    nowMock.mock.restore();
+    fetchMock.mock.restore();
+  }
+});
+
+test('credentials/reference-updated during an in-flight fetch keeps nextRefreshAt cleared', async (t) => {
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  let markStarted;
+  let finishFirst;
+  const started = new Promise((resolve) => {
+    markStarted = resolve;
+  });
+  let calls = 0;
+  const fetch = t.mock.method(globalThis, 'fetch', () => {
+    calls += 1;
+    if (calls === 1) {
+      markStarted();
+      return new Promise((resolve) => {
+        finishFirst = () => resolve(Response.json(usage));
+      });
+    }
+    return Promise.resolve(Response.json(usage));
+  });
+  const request = mount({ apiKey: API_KEY, credentialRef: 'OPENCODE_GO_API_KEY', minIntervalMs: 15000 });
+
+  const first = request();
+  await started;
+  request.emit('credentials/reference-updated', 'OPENCODE_GO_API_KEY');
+  finishFirst();
+  await first;
+  assert.equal(fetch.mock.callCount(), 1);
+
+  await request();
+  assert.equal(fetch.mock.callCount(), 2);
+});
+
+test('API keys with invalid HTTP header characters return unauthorized without calling fetch', async (t) => {
+  const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json(usage));
+  for (const apiKey of ['bad\nkey', 'bad—key']) {
+    const request = mount({ apiKey });
+    const { payload } = await request();
+    assert.equal(payload.snapshot.ok, false);
+    assert.equal(payload.snapshot.code, 'unauthorized');
+  }
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
+test('malformed req.url does not throw 500 and still honors refresh=1', async (t) => {
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json(usage));
+  const request = mount({ apiKey: API_KEY, minIntervalMs: 15000 });
+
+  const first = await request();
+  assert.equal(first.status, 200);
+  assert.equal(fetch.mock.callCount(), 1);
+
+  const second = await request('http://[::1?refresh=1');
+  assert.equal(second.status, 200);
+  assert.equal(second.payload.snapshot.ok, true);
+  assert.equal(fetch.mock.callCount(), 2);
+});

@@ -26,9 +26,19 @@ const ACCESS_ERRORS = new Set(['not_configured', 'key_expired', 'unauthorized', 
 
 /** Coerce a config number into an integer inside `[min, max]`. */
 function boundedInt(value, fallback, min, max) {
-  const n = typeof value === 'string' ? Number(value) : value;
+  const n = typeof value === 'string' && value.trim() !== '' ? Number(value) : value;
   if (typeof n !== 'number' || !Number.isFinite(n)) return fallback;
   return Math.min(max, Math.max(min, Math.round(n)));
+}
+
+/** Check whether a request URL asks for an immediate upstream refresh without throwing. */
+function isForceRefresh(rawUrl) {
+  if (typeof rawUrl !== 'string') return false;
+  const queryStart = rawUrl.indexOf('?');
+  if (queryStart === -1) return false;
+  const hashStart = rawUrl.indexOf('#', queryStart + 1);
+  const query = hashStart === -1 ? rawUrl.slice(queryStart + 1) : rawUrl.slice(queryStart + 1, hashStart);
+  return new URLSearchParams(query).get('refresh') === '1';
 }
 
 /** Normalize one usage window from either API shape. */
@@ -82,7 +92,8 @@ async function readOpencodeAuthKey(provider, signal) {
       const entry = parsed?.[provider];
       const key = typeof entry === 'string' ? entry : entry?.key;
       if (typeof key === 'string' && key.trim() !== '') return key.trim();
-    } catch {
+    } catch (error) {
+      if (signal.aborted) throw error;
       // Try the next candidate if the file is missing or malformed.
     }
   }
@@ -138,6 +149,7 @@ export function apply(ctx, config) {
   let snapshotKey;
   let refreshError;
   let nextRefreshAt = 0;
+  let credentialVersion = 0;
   let inflight;
 
   function abortInflight() {
@@ -169,7 +181,10 @@ export function apply(ctx, config) {
 
   if (typeof ctx.on === 'function') {
     ctx.on('credentials/reference-updated', (ref) => {
-      if (ref === credentialRef) nextRefreshAt = 0;
+      if (ref === credentialRef) {
+        credentialVersion += 1;
+        nextRefreshAt = 0;
+      }
     });
   }
 
@@ -197,6 +212,13 @@ export function apply(ctx, config) {
         ok: false,
         code: 'not_configured',
         message: `No OpenCode Go API key found. Add ${credentialRef} to the Harness credentials, or connect OpenCode Go in OpenCode.`,
+      };
+    }
+    if (/[\x00-\x1f\x7f]|[^\x00-\xff]/.test(resolved.key)) {
+      return {
+        ok: false,
+        code: 'unauthorized',
+        message: 'The OpenCode Go API key contains invalid characters.',
       };
     }
     const response = await fetch(API_URL, {
@@ -271,8 +293,9 @@ export function apply(ctx, config) {
     if (disposed || fiberSignal?.aborted) return undefined;
     if (!force && performance.now() < nextRefreshAt) return undefined;
     if (inflight === undefined) {
+      const version = credentialVersion;
       inflight = fetchUsage().finally(() => {
-        if (!disposed && !fiberSignal?.aborted) {
+        if (!disposed && !fiberSignal?.aborted && credentialVersion === version) {
           nextRefreshAt = performance.now() + minIntervalMs;
         }
         inflight = undefined;
@@ -291,7 +314,7 @@ export function apply(ctx, config) {
   /** Answer one route request; always ends the response, including on an unexpected failure. */
   async function handleRoute(req, res, peer) {
     if (peer !== undefined && peer?.principal?.kind !== undefined && peer.principal.kind !== 'owner') {
-      if (!res.destroyed) {
+      if (!res.destroyed && !res.writableEnded) {
         sendSnapshot(res, req.method ?? 'GET', 403, {
           ok: false,
           code: 'forbidden',
@@ -304,17 +327,19 @@ export function apply(ctx, config) {
     }
     const method = req.method ?? 'GET';
     if (method !== 'GET' && method !== 'HEAD') {
-      res.statusCode = 405;
-      res.setHeader('allow', 'GET, HEAD');
-      res.end();
+      if (!res.destroyed && !res.writableEnded) {
+        res.statusCode = 405;
+        res.setHeader('allow', 'GET, HEAD');
+        res.end();
+      }
       return;
     }
     if (method === 'GET') {
-      const force = new URL(req.url ?? '/', 'http://localhost').searchParams.get('refresh') === '1';
+      const force = isForceRefresh(req.url);
       const pending = ensureFresh(force);
       if (pending) await pending;
     }
-    if (!res.destroyed) sendSnapshot(res, method, 200, snapshot, refreshError);
+    if (!res.destroyed && !res.writableEnded) sendSnapshot(res, method, 200, snapshot, refreshError);
   }
 
   /** Register the JSON route on a context whose `webServer` is live. */
@@ -335,7 +360,7 @@ export function apply(ctx, config) {
           } catch {
             if (res.destroyed || res.writableEnded) return;
             if (res.headersSent) res.end();
-            else sendSnapshot(res, req.method, 500, {
+            else sendSnapshot(res, req.method ?? 'GET', 500, {
               ok: false,
               code: 'internal_error',
               message: 'The host could not serve the usage reading.',
